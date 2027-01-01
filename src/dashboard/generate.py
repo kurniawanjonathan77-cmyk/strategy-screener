@@ -584,6 +584,19 @@ def generate_html(payload: Dict) -> str:
     .kv-list {{ display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px 14px; font-size: 0.8rem; }}
     .kv-item {{ display: flex; justify-content: space-between; gap: 8px; }}
     .kv-item span:first-child {{ color: var(--ink-muted); }}
+    .ta-score-grid {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 10px; }}
+    .ta-mini {{
+      background: var(--bg); border: 1px solid var(--border); border-radius: 7px;
+      padding: 6px 8px; text-align: center;
+    }}
+    .ta-mini-k {{ font-size: 0.68rem; color: var(--ink-muted); }}
+    .ta-mini-v {{ font-family: var(--font-mono); font-size: 0.84rem; font-weight: 700; margin-top: 1px; }}
+    .ta-grid {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 8px; font-size: 0.74rem; }}
+    .ta-cell {{
+      background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+      padding: 5px 7px; display: flex; justify-content: space-between; gap: 4px;
+    }}
+    .ta-cell span:first-child {{ color: var(--ink-muted); }}
     .reasons-list {{ display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }}
     .reason-pill {{
       font-size: 0.74rem; padding: 3px 8px; border-radius: 6px;
@@ -1278,6 +1291,63 @@ def generate_html(payload: Dict) -> str:
       const fundLive = String(fut.funding?.source || "").startsWith("live:");
       const reasons = (meta.reasons || []).map(r => `<span class="reason-pill">${{esc(r)}}</span>`).join("");
 
+      const fta = meta.full_ta || null;
+      let fullTaSectionHtml = "";
+      if (fta && fta.indicators) {{
+        const cats = fta.category_scores || {{}};
+        const ind = fta.indicators || {{}};
+        const vp = fta.volume_profile || {{}};
+        const fib = fta.fibonacci || {{}};
+        const st = fta.structure || {{}};
+        const score = Number(fta.score || 50);
+        const ratingCls = score >= 58 ? "tag-long" : score <= 42 ? "tag-short" : "tag-neutral";
+        const scColor = v => v >= 58 ? "pos" : v <= 42 ? "neg" : "";
+
+        const eventTags = [];
+        if (st.bos && st.bos !== "none") eventTags.push(`<span class="tag ${{st.bos.includes("bull") ? "tag-long" : "tag-short"}}">${{esc(st.bos.replace(/_/g, " "))}}</span>`);
+        if (st.wyckoff && st.wyckoff !== "none") eventTags.push(`<span class="tag ${{st.wyckoff.includes("bull") ? "tag-long" : "tag-short"}}">Wyckoff ${{esc(st.wyckoff.replace(/_/g, " "))}}</span>`);
+        if (st.divergence && st.divergence !== "none") eventTags.push(`<span class="tag ${{st.divergence.includes("bull") ? "tag-long" : "tag-short"}}">${{esc(st.divergence.replace(/_/g, " "))}}</span>`);
+        if (st.candle_pattern && st.candle_pattern !== "none") eventTags.push(`<span class="tag tag-accent">${{esc(st.candle_pattern.replace(/_/g, " "))}}</span>`);
+        if (fib.in_golden_pocket) eventTags.push(`<span class="tag tag-accent">Fib Golden Pocket</span>`);
+
+        fullTaSectionHtml = `
+          <div class="wb-section">
+            <div class="wb-label">
+              <span>Full technical &amp; structure analysis</span>
+              <span class="tag ${{ratingCls}} mono">${{esc(fta.rating)}} · ${{score}}/100</span>
+            </div>
+            <div class="ta-score-grid">
+              <div class="ta-mini"><div class="ta-mini-k">Trend</div><div class="ta-mini-v ${{scColor(cats.trend)}}">${{cats.trend ?? "—"}}</div></div>
+              <div class="ta-mini"><div class="ta-mini-k">Structure</div><div class="ta-mini-v ${{scColor(cats.structure)}}">${{cats.structure ?? "—"}}</div></div>
+              <div class="ta-mini"><div class="ta-mini-k">Momentum</div><div class="ta-mini-v ${{scColor(cats.momentum)}}">${{cats.momentum ?? "—"}}</div></div>
+              <div class="ta-mini"><div class="ta-mini-k">Volume</div><div class="ta-mini-v ${{scColor(cats.volume)}}">${{cats.volume ?? "—"}}</div></div>
+            </div>
+
+            <div class="ta-grid mono">
+              <div class="ta-cell"><span>Supertrend</span><span class="${{ind.supertrend === "bull" ? "pos" : "neg"}}">${{esc(ind.supertrend)}}</span></div>
+              <div class="ta-cell"><span>Ichimoku</span><span class="${{ind.ichimoku === "above_cloud" ? "pos" : ind.ichimoku === "below_cloud" ? "neg" : "warn"}}">${{ind.ichimoku === "above_cloud" ? "Above" : ind.ichimoku === "below_cloud" ? "Below" : "Cloud"}}</span></div>
+              <div class="ta-cell"><span>PSAR</span><span class="${{ind.psar === "bull" ? "pos" : "neg"}}">${{esc(ind.psar)}}</span></div>
+              <div class="ta-cell"><span>RSI 14</span><span>${{ind.rsi_14}}</span></div>
+              <div class="ta-cell"><span>MFI 14</span><span>${{ind.mfi_14}}</span></div>
+              <div class="ta-cell"><span>ADX 14</span><span>${{ind.adx_14}}</span></div>
+              <div class="ta-cell"><span>KDJ</span><span>${{esc(ind.kdj)}}</span></div>
+              <div class="ta-cell"><span>CCI</span><span>${{ind.cci_14}}</span></div>
+              <div class="ta-cell"><span>OBV</span><span class="${{ind.obv_bias === "bull" ? "pos" : "neg"}}">${{esc(ind.obv_bias)}}</span></div>
+            </div>
+
+            <div class="kv-list" style="margin-top:10px">
+              <div class="kv-item"><span>Vol Profile POC</span><span class="mono">${{fmtPrice(vp.poc)}}</span></div>
+              <div class="kv-item"><span>VAH / VAL</span><span class="mono">${{fmtPrice(vp.vah)}} / ${{fmtPrice(vp.val)}}</span></div>
+              <div class="kv-item"><span>Fib 0.618 / Zone</span><span class="mono">${{fmtPrice(fib.fib_618)}} (${{esc(fib.zone || "mid")}})</span></div>
+              <div class="kv-item"><span>Market structure</span><span class="mono">${{esc(st.structure || "—")}}</span></div>
+              <div class="kv-item"><span>Support / Res</span><span class="mono">${{fmtPrice(st.nearest_support)}} / ${{fmtPrice(st.nearest_resistance)}}</span></div>
+              <div class="kv-item"><span>Aroon Up/Dn</span><span class="mono">${{esc(ind.aroon || "—")}}</span></div>
+            </div>
+            ${{eventTags.length ? `<div class="reasons-list">${{eventTags.join("")}}</div>` : ""}}
+          </div>
+        `;
+      }}
+
       wb.innerHTML = `
         <div class="wb-header">
           <div>
@@ -1335,7 +1405,7 @@ def generate_html(payload: Dict) -> str:
               <div class="outcome-box">
                 <div class="outcome-k">Net loss at SL (incl. fee)</div>
                 <div class="outcome-v neg">-$${{Math.abs(sim.netSlUsd).toFixed(2)}}</div>
-                <div class="outcome-sub">${{sim.roeSlPct.toFixed(1)}}% ROE &middot; ${{fut.margin?.mode || "isolated"}}</div>
+                <div class="outcome-sub">${{Math.min(100, (Math.abs(sim.netSlUsd) / Math.max(state.simMargin, 0.01) * 100)).toFixed(0)}}% of margin &middot; ${{fut.margin?.mode || "isolated"}}</div>
               </div>
             </div>
           </div>
@@ -1353,6 +1423,8 @@ def generate_html(payload: Dict) -> str:
             <tbody id="wbTierTbody">${{tierRowsHtml}}</tbody>
           </table>
         </div>
+
+        ${{fullTaSectionHtml}}
 
         <div class="wb-section">
           <div class="wb-label"><span>Market context &amp; historical edge</span></div>
@@ -1584,7 +1656,7 @@ def generate_html(payload: Dict) -> str:
           <div class="outcome-box">
             <div class="outcome-k">Net loss at SL (incl. fee)</div>
             <div class="outcome-v neg">-$${{Math.abs(sim.netSlUsd).toFixed(2)}}</div>
-            <div class="outcome-sub">${{sim.roeSlPct.toFixed(1)}}% ROE &middot; ${{fut.margin?.mode || "isolated"}}</div>
+            <div class="outcome-sub">${{Math.min(100, (Math.abs(sim.netSlUsd) / Math.max(state.simMargin, 0.01) * 100)).toFixed(0)}}% of margin &middot; ${{fut.margin?.mode || "isolated"}}</div>
           </div>
         `;
       }}

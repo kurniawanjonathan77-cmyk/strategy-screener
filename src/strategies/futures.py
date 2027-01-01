@@ -117,6 +117,7 @@ class FuturesCalculator:
         )
         self.fee_round_trip = float(futures_cfg.get("fee_round_trip_pct", 0.0009))
         self.micro_budget_usd = float(futures_cfg.get("micro_budget_usd", 10.0))
+        self.max_sl_margin_risk_pct = float(futures_cfg.get("max_sl_margin_risk_pct", 0.30))
         self.funding_overrides = futures_cfg.get("funding_rates", {})
         raw_tiers = futures_cfg.get("leverage_tiers", [5, 10, 20, 50, 100])
         label_map = {3: "LOW", 5: "SAFE", 10: "MOD", 15: "MOD+", 20: "HIGH", 25: "HIGH", 50: "SCALP", 75: "DEGEN", 100: "DEGEN"}
@@ -142,17 +143,18 @@ class FuturesCalculator:
         """
         budget = float(budget_usd if budget_usd is not None else self.micro_budget_usd)
         min_notional = self.get_min_notional(symbol)
-        # Safe usable leverage for micro account (capped at 15x on 1h / 25x max to avoid fee & wick drag)
-        safe_micro_lev = max(2, min(max_safe_leverage, max(suggested_leverage, 10), 25))
+        # Cap leverage so Stop Loss NEVER risks more than ~30% of isolated margin (never ~100% rekt!)
+        risk_capped_lev = max(1, int(self.max_sl_margin_risk_pct / max(sl_distance, 1e-4)))
+        safe_micro_lev = max(2, min(max_safe_leverage, risk_capped_lev, 25))
 
-        # Smallest margin ($) that satisfies exchange min notional at safe_micro_lev
+        # Smallest margin ($) that satisfies exchange min notional at risk-capped safe_micro_lev
         min_margin_needed = max(1.0, round(min_notional / safe_micro_lev + 0.05, 2))
-        # Keep margin comfortable: at least $2 or min_margin_needed, capped at budget
         rec_margin = min(budget, max(2.0, min_margin_needed))
         if rec_margin * safe_micro_lev < min_notional:
-            # Try slightly higher leverage only if still strictly <= max_safe_leverage
+            # Allow slightly higher leverage only if SL still risks <= 40% of margin and strictly < max_safe
             needed_lev = int((min_notional / max(rec_margin, 0.5)) + 0.999)
-            if needed_lev <= max_safe_leverage:
+            hard_risk_cap = max(1, int(0.40 / max(sl_distance, 1e-4)))
+            if needed_lev <= min(max_safe_leverage, hard_risk_cap):
                 safe_micro_lev = needed_lev
 
         notional = rec_margin * safe_micro_lev
@@ -163,6 +165,8 @@ class FuturesCalculator:
         gross_sl_usd = notional * sl_distance
         net_tp_usd = gross_tp_usd - fee_usd
         net_sl_usd = min(rec_margin, gross_sl_usd + fee_usd)
+        sl_margin_risk_pct = (net_sl_usd / max(rec_margin, 1e-6)) * 100.0
+        tp_margin_roi_pct = (net_tp_usd / max(rec_margin, 1e-6)) * 100.0
         fee_share_of_tp = (fee_usd / gross_tp_usd * 100.0) if gross_tp_usd > 0 else 100.0
 
         return {
@@ -176,6 +180,8 @@ class FuturesCalculator:
             "est_fee_usd": round(fee_usd, 3),
             "net_tp_usd": round(net_tp_usd, 2),
             "net_sl_usd": round(-net_sl_usd, 2),
+            "sl_margin_risk_pct": round(sl_margin_risk_pct, 1),
+            "tp_margin_roi_pct": round(tp_margin_roi_pct, 1),
             "fee_share_of_tp_pct": round(fee_share_of_tp, 1),
         }
 
@@ -202,11 +208,10 @@ class FuturesCalculator:
         # Exact max safe leverage where liquidation still sits beyond SL + safety buffer
         # Isolated long liq distance ≈ (1/L - mmr); require (1/L - mmr) >= sl_distance * (1 + liq_buffer)
         max_safe_leverage = self._calc_max_safe_leverage(sl_distance, mmr)
-
-        # Conservative suggested leverage (~55% of max safe, capped by lev_cap)
-        suggested_leverage = min(max(1, int(max_safe_leverage * 0.55)), lev_cap)
-        # Aggressive safe leverage (up to 85% of max safe, still strictly SL before Liq)
-        aggressive_leverage = min(max(suggested_leverage, int(max_safe_leverage * 0.85)), lev_cap)
+        # Keep auto suggested leverage disciplined: SL loses <= ~30% of isolated margin!
+        risk_capped_lev = max(1, int(self.max_sl_margin_risk_pct / max(sl_distance, 1e-4)))
+        suggested_leverage = min(max(1, risk_capped_lev), max(1, int(max_safe_leverage * 0.55)), lev_cap)
+        aggressive_leverage = min(max(suggested_leverage, int(max_safe_leverage * 0.80)), lev_cap)
         leverage = max(suggested_leverage, self.default_leverage, 1)
         leverage = min(leverage, lev_cap)
 

@@ -10,6 +10,7 @@ import yaml
 from loguru import logger
 
 from src.alerts.notifier import AlertNotifier
+from src.analysis.full_ta import summarize_full_ta
 from src.backtest.engine import run_symbol_backtest
 from src.dashboard.generate import generate_dashboard
 from src.data.binance import BinanceClient
@@ -23,6 +24,7 @@ from src.strategies import (
     MeanReversionScalpStrategy,
     MeanReversionStrategy,
     MomentumStrategy,
+    SmartTAConfluenceStrategy,
     TrendFollowingStrategy,
     VolatilityStrategy,
     VolumeBreakoutStrategy,
@@ -75,6 +77,7 @@ class StrategyScreener:
             "volume_breakout": VolumeBreakoutStrategy,
             "mean_reversion_scalp": MeanReversionScalpStrategy,
             "high_lev_sniper": HighLevSniperStrategy,
+            "smart_ta_confluence": SmartTAConfluenceStrategy,
         }
         for name, cls in mapping.items():
             if strat_configs.get(name, {}).get("enabled", False):
@@ -353,12 +356,17 @@ class StrategyScreener:
         futures_cfg = self.config.get("futures", {})
         positive_bt_only = bool(screening_cfg.get("positive_backtest_only", False))
 
-        # Precompute MTF context per symbol from 1h data
+        # Precompute MTF context & Full 20+ Indicator TA Consensus per symbol once
         mtf_cache: Dict[str, Dict] = {}
-        if mtf_enabled:
-            for symbol, df in market_data_1h.items():
-                if len(df) >= 60:
+        full_ta_cache: Dict[str, Dict] = {}
+        for symbol, df in market_data_1h.items():
+            if len(df) >= 65:
+                if mtf_enabled:
                     mtf_cache[symbol] = analyze_mtf(df)
+                try:
+                    full_ta_cache[symbol] = summarize_full_ta(df)
+                except Exception as e:
+                    logger.debug(f"Full TA summary error for {symbol}: {e}")
 
         # Backtest lookup map
         bt_map: Dict[tuple, Dict] = {}
@@ -381,6 +389,22 @@ class StrategyScreener:
                 mtf_eval = evaluate_mtf_alignment(signal.direction, strategy_name, mtf_cache[symbol])
                 signal.confidence = max(0.1, min(0.95, signal.confidence + mtf_eval["confidence_adj"]))
                 signal.metadata["mtf"] = mtf_eval
+
+            # Attach Full 20+ Indicator TA & Market Structure Consensus + confidence alignment
+            ta_summary = full_ta_cache.get(symbol)
+            if ta_summary:
+                signal.metadata["full_ta"] = ta_summary
+                ta_score = int(ta_summary.get("score", 50))
+                if signal.direction == "long":
+                    if ta_score >= 65:
+                        signal.confidence = min(0.96, signal.confidence + 0.05)
+                    elif ta_score <= 32:
+                        signal.confidence = max(0.1, signal.confidence - 0.08)
+                elif signal.direction == "short":
+                    if ta_score <= 35:
+                        signal.confidence = min(0.96, signal.confidence + 0.05)
+                    elif ta_score >= 68:
+                        signal.confidence = max(0.1, signal.confidence - 0.08)
 
             if signal.confidence < screening_cfg["min_confidence"]:
                 return

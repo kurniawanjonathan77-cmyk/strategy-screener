@@ -83,8 +83,8 @@ strategies:
       bb_std: 2.0
       zscore_period: 20
       zscore_threshold: 1.5
-      atr_sl_mult: 2.0
-      rr_target: 1.45
+      atr_sl_mult: 1.5
+      rr_target: 2.2
     min_score: 0.55
 
   momentum:
@@ -96,8 +96,8 @@ strategies:
       macd_signal: 9
       roc_period: 10
       roc_threshold: 0.015
-      atr_sl_mult: 2.0
-      rr_target: 1.5
+      atr_sl_mult: 1.5
+      rr_target: 2.2
     min_score: 0.55
 
   breakout:
@@ -107,8 +107,8 @@ strategies:
       donchian_period: 20
       volume_multiplier: 1.4
       atr_period: 14
-      atr_multiplier: 2.0
-      rr_target: 1.55
+      atr_multiplier: 1.5
+      rr_target: 2.3
     min_score: 0.55
 
   volatility:
@@ -119,8 +119,8 @@ strategies:
       keltner_multiplier: 2.0
       atr_period: 14
       squeeze_threshold: 0.05
-      atr_sl_mult: 1.9
-      rr_target: 1.5
+      atr_sl_mult: 1.5
+      rr_target: 2.2
     min_score: 0.55
 
   trend_following:
@@ -133,8 +133,8 @@ strategies:
       adx_period: 14
       adx_threshold: 22
       atr_period: 14
-      atr_multiplier: 2.0
-      rr_target: 1.55
+      atr_multiplier: 1.5
+      rr_target: 2.3
     min_score: 0.55
 
   volume_breakout:
@@ -147,8 +147,8 @@ strategies:
       vwap_period: 20
       rsi_period: 14
       rsi_max_entry: 70
-      atr_sl_mult: 1.9
-      rr_target: 1.55
+      atr_sl_mult: 1.45
+      rr_target: 2.3
     min_score: 0.55
 
   mean_reversion_scalp:
@@ -161,8 +161,8 @@ strategies:
       rsi_extreme_low: 25
       rsi_extreme_high: 75
       holding_periods: 12
-      atr_sl_mult: 1.8
-      rr_target: 1.4
+      atr_sl_mult: 1.4
+      rr_target: 2.1
     min_score: 0.55
 
   high_lev_sniper:
@@ -177,11 +177,22 @@ strategies:
       ema_htf: 200                 # 1h macro trend gate on 15m candles
       rsi_period: 7
       vwap_period: 24
-      atr_sl_mult: 1.8
-      min_sl_pct: 0.008            # 0.8% noise-proof tight SL
-      max_sl_pct: 0.022            # 2.2% max SL (safe for 20x-35x)
-      rr_target: 1.55
+      atr_sl_mult: 1.4
+      min_sl_pct: 0.007            # 0.7% tight SL
+      max_sl_pct: 0.018            # 1.8% max SL (safe & high R:R)
+      rr_target: 2.3
     min_score: 0.55
+
+  smart_ta_confluence:
+    enabled: true
+    weight: 1.2
+    params:
+      min_consensus: 6             # Requires 6+ agreeing TA + Structure signals
+      atr_sl_mult: 1.35
+      min_sl_pct: 0.010            # 1.0% structural swing SL
+      max_sl_pct: 0.025            # 2.5% max SL cap
+      rr_target: 2.5               # 2.5:1 high-reward structural target
+    min_score: 0.58
 
 # === Backtest ===
 backtest:
@@ -229,6 +240,7 @@ futures:
   liq_buffer_pct: 0.10             # 10% safety buffer from SL to liquidation price
   fee_round_trip_pct: 0.0009       # ~0.09% taker fee open+close
   micro_budget_usd: 10.0           # Micro-capital mode (<$10 entry planner)
+  max_sl_margin_risk_pct: 0.30     # Cap recommended SL loss at <=30% of isolated margin!
   position_size_pct: 0.02          # 2% of portfolio per trade
   portfolio_value_usdt: 10         # Default micro-capital portfolio ($10)
 

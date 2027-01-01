@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from src.alerts.notifier import AlertNotifier
+from src.analysis.full_ta import summarize_full_ta
 from src.backtest.engine import WalkForwardBacktest
 from src.backtest.metrics import (
     calculate_metrics,
@@ -25,6 +26,7 @@ from src.strategies import (
     MeanReversionScalpStrategy,
     MeanReversionStrategy,
     MomentumStrategy,
+    SmartTAConfluenceStrategy,
     TrendFollowingStrategy,
     VolatilityStrategy,
     VolumeBreakoutStrategy,
@@ -61,6 +63,7 @@ def make_test_config() -> dict:
             "volume_breakout": {"enabled": True, "weight": 0.9, "min_score": 0.5, "params": {}},
             "mean_reversion_scalp": {"enabled": True, "weight": 0.6, "min_score": 0.5, "params": {}},
             "high_lev_sniper": {"enabled": True, "weight": 1.1, "min_score": 0.5, "params": {}},
+            "smart_ta_confluence": {"enabled": True, "weight": 1.2, "min_score": 0.55, "params": {}},
         },
         "backtest": {
             "fee_round_trip_pct": 0.0008,
@@ -330,6 +333,30 @@ class TestCoreFixes(unittest.TestCase):
         # 100 / 8 = $12.5 > $10 -> honestly flagged as NOT eligible under $10!
         self.assertFalse(btc_wide["eligible_under_10"])
         self.assertGreater(btc_wide["min_margin_usd"], 10.0)
+
+        # SL risk on recommended micro plan must stay disciplined (<= ~35% of margin, NOT ~100%)
+        self.assertLessEqual(alt_plan["sl_margin_risk_pct"], 36.0)
+
+    def test_full_ta_engine_and_smart_confluence_strategy(self):
+        cfg = make_test_config()
+        df = make_synthetic_ohlcv(bars=300, base_price=50.0, trend=0.001)
+        summary = summarize_full_ta(df)
+        self.assertIn("score", summary)
+        self.assertIn("rating", summary)
+        self.assertIn("ichimoku", summary["indicators"])
+        self.assertIn("supertrend", summary["indicators"])
+        self.assertIn("poc", summary["volume_profile"])
+        self.assertIn("fib_618", summary["fibonacci"])
+        self.assertIn("structure", summary["structure"])
+        # Must serialize cleanly to strict JSON
+        json.loads(safe_json_dumps(summary))
+
+        strat = SmartTAConfluenceStrategy(cfg)
+        df_ind = strat.calculate_indicators(df)
+        sig = strat.generate_signal(df_ind, "SOLUSDT", precomputed=True)
+        if sig is not None:
+            self.assertGreaterEqual(sig.risk_reward, 2.0)
+            json.loads(safe_json_dumps(sig.to_dict()))
 
 
 if __name__ == "__main__":

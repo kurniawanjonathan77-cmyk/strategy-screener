@@ -9,6 +9,7 @@ from src.strategies.trend_following import TrendFollowingStrategy
 from src.strategies.volume_breakout import VolumeBreakoutStrategy
 from src.strategies.mean_reversion_scalp import MeanReversionScalpStrategy
 from src.strategies.high_lev_sniper import HighLevSniperStrategy
+from src.strategies.smart_ta_confluence import SmartTAConfluenceStrategy
 
 __all__ = [
     "BaseStrategy",
@@ -23,4 +24,5 @@ __all__ = [
     "VolumeBreakoutStrategy",
     "MeanReversionScalpStrategy",
     "HighLevSniperStrategy",
+    "SmartTAConfluenceStrategy",
 ]
