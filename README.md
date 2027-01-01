@@ -1,156 +1,58 @@
-# Strategy Screener 📊
+# Strategy Screener
 
-**Free, automated multi-market strategy screener with walk-forward backtesting. Runs on GitHub Actions + GitHub Pages (100% free).**
+**Free, automated multi-market crypto & prediction-market strategy screener with walk-forward backtesting, multi-timeframe confirmation, live perpetual funding/OI, and interactive GitHub Pages dashboard.**
 
-## Features
+Live Dashboard: **https://kurniawanjonathan77-cmyk.github.io/strategy-screener/**
 
-- **Multi-market**: Crypto (CoinGecko) + Prediction Markets (Polymarket Testnet)
-- **4 Built-in Strategies**: Mean Reversion, Momentum, Breakout, Volatility
-- **Walk-Forward Backtest**: Realistic performance validation (no lookahead bias)
-- **Web Dashboard**: Auto-deployed to GitHub Pages, updates every 15 min
-- **Zero Cost**: GitHub Actions (2000 min/mo free) + GitHub Pages (free)
-- **No API Keys Needed**: CoinGecko public API + Polymarket testnet
+## Key Features
 
-## Quick Start
+- **7 Built-in Crypto Strategies**:
+  - `mean_reversion` (RSI + Bollinger Bands + Z-Score)
+  - `momentum` (MACD + EMA Crossover + ROC)
+  - `breakout` (Donchian Channels + Volume Surge + ATR Stop)
+  - `volatility` (Keltner/Bollinger Squeeze + Volatility Rank)
+  - `trend_following` (EMA 200/50/20 + ADX + Pullback Entry)
+  - `volume_breakout` (Volume Spike + Candle Expansion + VWAP)
+  - `mean_reversion_scalp` (Fast RSI-7 + Wide BB-2.5σ + Squeeze Filter)
+- **Geo-Block Resilient Market Data**: Uses Binance's unrestricted `data-api.binance.vision` mirror with concurrent async batching and CoinGecko fallback (works reliably on GitHub Actions US runners without HTTP 451).
+- **Live Perpetual Futures Metrics**: Pulls real-time Funding Rates (8h normalized) and Open Interest (USD) from Hyperliquid & OKX public APIs — zero API keys required.
+- **Multi-Timeframe (MTF) Confirmation**: Derives `4h` and `1d` trend bias from `1h` candles and adjusts signal confidence for trend-aligned vs counter-trend setups.
+- **Cross-Strategy Confluence Scoring**: Highlights pairs where 2+ independent strategies agree on the same direction (`2x+ Confluence`).
+- **Market Regime Classifier**: Tracks BTC `4h`/`1d` trend & 24h/7d momentum (`RISK-ON`, `BULLISH`, `SIDEWAYS`, `BEARISH`, `RISK-OFF`).
+- **Walk-Forward Backtest Engine**: Normalized percentage-return PnL (with round-trip fee modeling) so high-priced (`BTC`) and low-priced (`BONK`) coins are evaluated fairly.
+- **Polymarket Mispricing Scanner**: Scans active binary markets via Polymarket Gamma API for `YES + NO ≠ 1.0` arbitrage edges.
+- **Interactive Dashboard**: Search, filter (Strategy, Long/Short, Risk Level, Confluence 2x+, MTF Aligned, Min Confidence), sortable columns, Chart.js performance visuals, direct TradingView links, and one-click trade setup copy.
+- **Optional Telegram & Discord Alerts**: Automatically dispatches high-conviction signals when configured via GitHub Repository Secrets.
 
-### 1. Fork this repo
-Click **Fork** → your GitHub account
+## Optional: Enable Telegram / Discord Alerts
 
-### 2. Enable GitHub Pages
-- Settings → Pages → Source: **Deploy from branch** → **gh-pages** → Save
+Go to your repo **Settings → Secrets and variables → Actions → New repository secret** and add any of:
 
-### 3. Enable GitHub Actions
-- Actions tab → "I understand my workflows, go ahead and enable them"
+| Secret | Description |
+|--------|-------------|
+| `TELEGRAM_BOT_TOKEN` | Bot token from `@BotFather` |
+| `TELEGRAM_CHAT_ID` | Target user, group, or channel chat ID |
+| `DISCORD_WEBHOOK_URL` | Discord channel webhook URL |
 
-### 4. Configure (optional)
-Edit `config.yaml`:
-```yaml
-data:
-  coingecko:
-    symbols:  # Add/remove symbols
-      - "bitcoin"
-      - "ethereum"
-      - "solana"
-      # ... your favorites
+If none are set, alerts are skipped silently without affecting the workflow.
 
-strategies:
-  mean_reversion:
-    enabled: true
-    params:
-      rsi_oversold: 30
-      rsi_overbought: 70
-  # ... adjust params
-```
+## Output APIs (GitHub Pages)
 
-### 5. Trigger first run
-- Actions → Strategy Screener → **Run workflow**
-
-### 6. View Dashboard
-- `https://YOUR_USERNAME.github.io/strategy-screener/`
-- Updates automatically every 15 minutes
-
-## Dashboard Preview
-
-The dashboard shows:
-- **Strategy Performance**: Walk-forward backtest results per strategy
-- **Current Signals**: Top opportunities with entry/stop/target
-- **Confidence Scores**: Based on strategy agreement + backtest expectancy
-- **Polymarket Arb**: Mispricing detection (YES+NO ≠ 1)
-
-## Architecture
-
-```
-┌─────────────────┐     ┌──────────────────┐     ┌─────────────────┐
-│  GitHub Actions │────▶│  Strategy        │────▶│  GitHub Pages   │
-│  (cron 15 min)  │     │  Screener        │     │  Dashboard      │
-└─────────────────┘     └──────────────────┘     └─────────────────┘
-                              │
-                    ┌─────────┴─────────┐
-                    ▼                   ▼
-             ┌─────────────┐     ┌─────────────┐
-             │  CoinGecko  │     │ Polymarket  │
-             │  (Free API) │     │  (Testnet)  │
-             └─────────────┘     └─────────────┘
-```
-
-## Strategies
-
-| Strategy | Logic | Best For |
-|----------|-------|----------|
-| **Mean Reversion** | RSI + Bollinger + Z-Score | Ranging markets |
-| **Momentum** | MACD + EMA Cross + ROC | Trending markets |
-| **Breakout** | Donchian + Volume Surge | Volatility expansion |
-| **Volatility** | Keltner + Squeeze + ATR | Low vol → breakout |
-
-## Backtest Methodology
-
-**Walk-Forward Validation** (prevents overfitting):
-1. Train on 60 days → Test on 7 days
-2. Step forward 7 days → Repeat
-3. Aggregate metrics across all windows
-4. Filter: Min 30 trades, Max 25% DD, Min 0.5 Sharpe
-
-## Customization
-
-### Add New Strategy
-```python
-# src/strategies/my_strategy.py
-from src.strategies.base import BaseStrategy, Signal
-
-class MyStrategy(BaseStrategy):
-    def calculate_indicators(self, df): ...
-    def generate_signal(self, df, symbol): ...
-```
-
-Register in `src/screener.py`:
-```python
-from src.strategies.my_strategy import MyStrategy
-# Add to _init_strategies()
-```
-
-### Add Data Source
-```python
-# src/data/my_source.py
-class MySource:
-    async def get_data(self): ...
-```
-
-## Output Files (docs/)
-
-| File | Description |
-|------|-------------|
-| `index.html` | Interactive dashboard |
-| `signals.json` | Current signals API |
-| `performance.json` | Backtest results API |
-| `summary.json` | Strategy summary stats |
+| Endpoint | Description |
+|----------|-------------|
+| `/` (`index.html`) | Interactive trading terminal dashboard |
+| `/signals.json` | Active crypto + Polymarket signals with MTF, Confluence & Futures metadata |
+| `/performance.json` | Walk-forward backtest results and per-strategy aggregates |
+| `/summary.json` | Market regime, scan counts, and summary stats |
 
 ## Local Development
 
 ```bash
-# Clone
-git clone https://github.com/YOUR_USERNAME/strategy-screener
-cd strategy-screener
-
-# Install
 pip install -r requirements.txt
-
-# Run once
+pytest -q
 python run.py
-
-# View dashboard
-open docs/index.html
 ```
-
-## Requirements
-
-- Python 3.10+
-- GitHub account (for free hosting)
-- Optional: TA-Lib for faster indicators (`pip install ta-lib`)
 
 ## Disclaimer
 
-**Educational/research tool only.** Not financial advice. Signals are algorithmic outputs based on historical patterns. Past performance ≠ future results. Always do your own research and risk management.
-
-## License
-
-MIT# strategy-sreener
+Educational and research tool only. Not financial advice. Always manage risk independently.

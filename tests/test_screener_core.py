@@ -1,0 +1,257 @@
+"""Core unit tests for Strategy Screener bug fixes and features."""
+
+import json
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from src.alerts.notifier import AlertNotifier
+from src.backtest.engine import WalkForwardBacktest
+from src.backtest.metrics import calculate_metrics, calculate_trade_pnl, calculate_trade_return
+from src.dashboard.generate import generate_dashboard
+from src.data.cache import safe_json_dumps, sanitize_for_json
+from src.strategies import (
+    BreakoutStrategy,
+    MeanReversionScalpStrategy,
+    MeanReversionStrategy,
+    MomentumStrategy,
+    TrendFollowingStrategy,
+    VolatilityStrategy,
+    VolumeBreakoutStrategy,
+)
+from src.strategies.base import Signal, round_price
+from src.strategies.futures import FuturesCalculator, add_futures_to_signal
+from src.strategies.mtf import analyze_mtf, classify_market_regime, evaluate_mtf_alignment
+
+
+def make_synthetic_ohlcv(bars: int = 600, base_price: float = 100.0, trend: float = 0.0005) -> pd.DataFrame:
+    rng = np.random.default_rng(42)
+    idx = pd.date_range("2026-01-01", periods=bars, freq="1h", tz="UTC")
+    noise = rng.normal(trend, 0.015, size=bars)
+    close = base_price * np.exp(np.cumsum(noise))
+    open_ = np.roll(close, 1)
+    open_[0] = base_price
+    high = np.maximum(open_, close) * (1.0 + rng.uniform(0.001, 0.012, size=bars))
+    low = np.minimum(open_, close) * (1.0 - rng.uniform(0.001, 0.012, size=bars))
+    volume = rng.uniform(500.0, 5000.0, size=bars)
+    return pd.DataFrame(
+        {"open": open_, "high": high, "low": low, "close": close, "volume": volume},
+        index=idx,
+    )
+
+
+def make_test_config() -> dict:
+    return {
+        "strategies": {
+            "mean_reversion": {"enabled": True, "weight": 1.0, "min_score": 0.5, "params": {}},
+            "momentum": {"enabled": True, "weight": 1.0, "min_score": 0.5, "params": {}},
+            "breakout": {"enabled": True, "weight": 0.8, "min_score": 0.5, "params": {}},
+            "volatility": {"enabled": True, "weight": 0.7, "min_score": 0.5, "params": {}},
+            "trend_following": {"enabled": True, "weight": 1.0, "min_score": 0.5, "params": {}},
+            "volume_breakout": {"enabled": True, "weight": 0.9, "min_score": 0.5, "params": {}},
+            "mean_reversion_scalp": {"enabled": True, "weight": 0.6, "min_score": 0.5, "params": {}},
+        },
+        "backtest": {
+            "fee_round_trip_pct": 0.0008,
+            "trade_notional_usd": 1000.0,
+            "walk_forward": {
+                "train_window_days": 5,
+                "test_window_days": 5,
+                "step_days": 5,
+                "min_train_samples": 20,
+            },
+            "metrics": {
+                "min_trades": 1,
+                "max_drawdown": 0.50,
+                "min_sharpe": -10.0,
+                "min_win_rate": 0.0,
+                "min_profit_factor": 0.0,
+                "min_expectancy": -1.0,
+            },
+        },
+        "futures": {
+            "enabled": True,
+            "default_leverage": 1,
+            "max_leverage": 5,
+            "margin_mode": "isolated",
+            "liq_buffer_pct": 0.10,
+            "position_size_pct": 0.02,
+            "portfolio_value_usdt": 1000.0,
+            "funding_rates": {"BTCUSDT": 0.0001, "default": 0.0002},
+        },
+        "output": {
+            "dashboard": {
+                "title": "Test Dashboard",
+                "repo_url": "https://github.com/test/repo",
+                "update_interval_min": 30,
+                "show_futures": True,
+            }
+        },
+        "alerts": {
+            "enabled": True,
+            "min_confidence": 0.70,
+            "max_signals_per_run": 3,
+        },
+    }
+
+
+class TestCoreFixes(unittest.TestCase):
+    def test_json_sanitization_handles_numpy_bool_and_nan(self):
+        payload = {
+            "np_bool": np.bool_(True),
+            "np_int": np.int64(42),
+            "np_float": np.float64(3.14),
+            "nan_val": float("nan"),
+            "inf_val": float("inf"),
+            "nested": [{"flag": np.bool_(False), "ts": pd.Timestamp("2026-01-01T00:00:00Z")}],
+        }
+        encoded = safe_json_dumps(payload)
+        decoded = json.loads(encoded)
+        self.assertIs(decoded["np_bool"], True)
+        self.assertEqual(decoded["np_int"], 42)
+        self.assertIsNone(decoded["nan_val"])
+        self.assertIsNone(decoded["inf_val"])
+        self.assertIs(decoded["nested"][0]["flag"], False)
+
+    def test_backtest_check_exit_long_vs_short(self):
+        bt = WalkForwardBacktest(make_test_config())
+        # Long hits TP at 110
+        row_up = pd.Series({"high": 112.0, "low": 99.0, "close": 111.0})
+        price, reason = bt._check_exit("long", 100.0, row_up, 0.05, 0.10)
+        self.assertAlmostEqual(price, 110.0)
+        self.assertEqual(reason, "take_profit")
+
+        # Long hits SL at 95
+        row_down = pd.Series({"high": 101.0, "low": 94.0, "close": 95.0})
+        price, reason = bt._check_exit("long", 100.0, row_down, 0.05, 0.10)
+        self.assertAlmostEqual(price, 95.0)
+        self.assertEqual(reason, "stop_loss")
+
+        # Short hits TP at 90
+        row_short_tp = pd.Series({"high": 101.0, "low": 89.0, "close": 90.0})
+        price, reason = bt._check_exit("short", 100.0, row_short_tp, 0.05, 0.10)
+        self.assertAlmostEqual(price, 90.0)
+        self.assertEqual(reason, "take_profit")
+
+    def test_normalized_pnl_for_low_price_memecoin(self):
+        # BONK-like price $0.00002 -> +10% move
+        ret = calculate_trade_return(0.00002, 0.000022, "long", fee_pct=0.0008)
+        pnl = calculate_trade_pnl(0.00002, 0.000022, "long", notional_usd=1000.0, fee_pct=0.0008)
+        self.assertGreater(ret, 0.09)
+        self.assertGreater(pnl, 90.0)
+        self.assertEqual(round_price(0.00002123), 0.00002123)
+
+    def test_futures_calculator_config_and_short_roe(self):
+        cfg = make_test_config()
+        calc = FuturesCalculator(cfg)
+        self.assertEqual(calc.max_leverage, 5)
+
+        m_short = calc.calculate(
+            entry_price=100.0,
+            stop_loss=105.0,
+            take_profit=90.0,
+            direction="short",
+            symbol="SOLUSDT",
+            portfolio_value=1000.0,
+            position_size_pct=0.02,
+            current_funding_rate=0.0001,
+            open_interest_usd=25_000_000.0,
+            funding_source="live:hyperliquid",
+        )
+        # TP ROE must be positive, SL ROE negative even for short
+        self.assertGreater(m_short.roe_at_tp, 0)
+        self.assertLess(m_short.roe_at_sl, 0)
+        # Margin required should NOT be multiplied by entry_price
+        self.assertAlmostEqual(m_short.margin_required_usdt, 20.0, places=2)
+        self.assertEqual(m_short.open_interest_usd, 25_000_000.0)
+        self.assertEqual(m_short.funding_source, "live:hyperliquid")
+
+    def test_all_strategies_and_dashboard_generation(self):
+        cfg = make_test_config()
+        df = make_synthetic_ohlcv(bars=600, base_price=0.000025, trend=0.001)
+        strategy_classes = [
+            MeanReversionStrategy,
+            MomentumStrategy,
+            BreakoutStrategy,
+            VolatilityStrategy,
+            TrendFollowingStrategy,
+            VolumeBreakoutStrategy,
+            MeanReversionScalpStrategy,
+        ]
+        bt_engine = WalkForwardBacktest(cfg)
+        backtests = []
+        for cls in strategy_classes:
+            strat = cls(cfg)
+            df_ind = strat.calculate_indicators(df)
+            sig = strat.generate_signal(df_ind, "BONKUSDT", precomputed=True)
+            if sig is not None:
+                # Must serialize cleanly even with numpy booleans
+                json.loads(safe_json_dumps(sig.to_dict()))
+            res = bt_engine.run(strat, df, "BONKUSDT")
+            if res:
+                backtests.append(res)
+
+        mtf = analyze_mtf(df)
+        self.assertIn(mtf["tf_4h"], {"bullish", "bearish", "neutral"})
+        eval_mtf = evaluate_mtf_alignment("long", "momentum", mtf)
+        self.assertIn("alignment", eval_mtf)
+
+        regime = classify_market_regime(df)
+        self.assertIn("regime", regime)
+
+        sample_sig = Signal(
+            symbol="BONKUSDT",
+            strategy="breakout",
+            direction="long",
+            entry_price=0.000025,
+            stop_loss=0.00002375,
+            take_profit=0.00002875,
+            confidence=0.78,
+            risk_reward=3.0,
+            timestamp=datetime.now(timezone.utc),
+            metadata={
+                "breakout_up": np.bool_(True),
+                "reasons": ["Donchian upper breakout + volume surge"],
+                "mtf": eval_mtf,
+                "confluence": {"count": 2, "strategies": ["breakout", "momentum"], "is_confluent": True},
+            },
+        )
+        sig_dict = add_futures_to_signal(sample_sig.to_dict(), cfg, portfolio_value=1000.0)
+        sample_sig.metadata.update(sig_dict["metadata"])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            generate_dashboard(
+                signals=[sample_sig],
+                backtests=backtests,
+                config=cfg,
+                output_dir=tmpdir,
+                market_regime=regime,
+                discovered_count=50,
+                live_futures_count=120,
+            )
+            out = Path(tmpdir)
+            self.assertTrue((out / "index.html").exists())
+            self.assertTrue((out / "signals.json").exists())
+            self.assertTrue((out / "performance.json").exists())
+            # Verify valid JSON
+            sigs_json = json.loads((out / "signals.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(sigs_json["signals"]), 1)
+
+    def test_alert_selection_deduplicates(self):
+        cfg = make_test_config()
+        notifier = AlertNotifier(cfg)
+        now = datetime.now(timezone.utc)
+        s1 = Signal("BTCUSDT", "breakout", "long", 90000, 86000, 99000, 0.82, 2.25, now, {"confluence": {"count": 2}})
+        s2 = Signal("BTCUSDT", "momentum", "long", 90000, 85000, 100000, 0.76, 2.0, now, {"confluence": {"count": 2}})
+        s3 = Signal("ETHUSDT", "volatility", "short", 3000, 3120, 2700, 0.55, 2.5, now, {"confluence": {"count": 1}})
+        selected = notifier.select_alert_signals([s1, s2, s3])
+        self.assertEqual(len(selected), 1)
+        self.assertEqual(selected[0].symbol, "BTCUSDT")
+
+
+if __name__ == "__main__":
+    unittest.main()

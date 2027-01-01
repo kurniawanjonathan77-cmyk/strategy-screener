@@ -1,11 +1,10 @@
-"""CoinGecko Data Source - Free, no API key required"""
+"""CoinGecko Data Source - Free fallback, no API key required"""
 
 import asyncio
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta
-from pathlib import Path
-from typing import Dict, List, Optional
+from datetime import datetime, timezone
+from typing import Dict, Optional
 
 import aiohttp
 import pandas as pd
@@ -23,7 +22,7 @@ class MarketData:
     price_change_pct_24h: float
     volume_24h: float
     market_cap: float
-    ohlcv: pd.DataFrame  # columns: timestamp, open, high, low, close, volume
+    ohlcv: pd.DataFrame  # columns: open, high, low, close, volume
     last_updated: datetime
 
 
@@ -35,10 +34,10 @@ class CoinGeckoClient:
         self.symbols = self.config["symbols"]
         self.vs_currency = self.config["vs_currency"]
         self.days_history = self.config["days_history"]
-        self.rate_limit = self.config["rate_limit"]
-        
-        self._last_request = 0
-        self._min_interval = 60.0 / self.rate_limit
+        self.rate_limit = self.config.get("rate_limit", 25)
+
+        self._last_request = 0.0
+        self._min_interval = 60.0 / max(1, self.rate_limit)
 
     async def _rate_limit_wait(self):
         elapsed = time.time() - self._last_request
@@ -46,151 +45,183 @@ class CoinGeckoClient:
             await asyncio.sleep(self._min_interval - elapsed)
         self._last_request = time.time()
 
-    async def _fetch(self, session: aiohttp.ClientSession, endpoint: str, params: dict = None) -> dict:
-        await self._rate_limit_wait()
+    async def _fetch(
+        self,
+        session: aiohttp.ClientSession,
+        endpoint: str,
+        params: dict = None,
+        max_retries: int = 2,
+    ) -> dict:
         url = f"{self.base_url}{endpoint}"
-        try:
-            async with session.get(url, params=params) as resp:
-                if resp.status == 429:
-                    logger.warning("Rate limited, waiting 60s")
-                    await asyncio.sleep(60)
-                    return await self._fetch(session, endpoint, params)
-                resp.raise_for_status()
-                return await resp.json()
-        except Exception as e:
-            logger.error(f"CoinGecko fetch error {endpoint}: {e}")
-            raise
+        for attempt in range(max_retries + 1):
+            await self._rate_limit_wait()
+            try:
+                async with session.get(
+                    url,
+                    params=params,
+                    timeout=aiohttp.ClientTimeout(total=15),
+                ) as resp:
+                    if resp.status == 429:
+                        if attempt >= max_retries:
+                            raise aiohttp.ClientResponseError(
+                                resp.request_info,
+                                resp.history,
+                                status=429,
+                                message="CoinGecko rate limit exceeded",
+                            )
+                        wait_s = min(30, 10 * (attempt + 1))
+                        logger.warning(f"CoinGecko rate limited (429), waiting {wait_s}s...")
+                        await asyncio.sleep(wait_s)
+                        continue
+                    resp.raise_for_status()
+                    return await resp.json()
+            except Exception as e:
+                if attempt >= max_retries:
+                    logger.error(f"CoinGecko fetch error {endpoint}: {e}")
+                    raise
+                await asyncio.sleep(2)
+        return {}
 
     async def get_market_data(self, symbol: str) -> Optional[MarketData]:
-        """Get current market data + OHLCV history (hourly for <=90 days)"""
+        """Get current market data + hourly OHLCV history (<=90 days)."""
         cache_key = f"coingecko_{symbol}_{self.days_history}d"
         cached = self.cache.get(cache_key)
         if cached:
             return cached
 
-        # Use min(days, 90) for hourly data from market_chart
         chart_days = min(self.days_history, 90)
-        
+
         async with aiohttp.ClientSession() as session:
-            # Get current data
-            current = await self._fetch(session, "/simple/price", {
-                "ids": symbol,
-                "vs_currencies": self.vs_currency,
-                "include_24hr_change": "true",
-                "include_24hr_vol": "true",
-                "include_market_cap": "true",
-                "include_last_updated_at": "true"
-            })
-            
+            current = await self._fetch(
+                session,
+                "/simple/price",
+                {
+                    "ids": symbol,
+                    "vs_currencies": self.vs_currency,
+                    "include_24hr_change": "true",
+                    "include_24hr_vol": "true",
+                    "include_market_cap": "true",
+                    "include_last_updated_at": "true",
+                },
+            )
+
             if symbol not in current:
                 return None
-            
-            c = current[symbol]
-            
-            # Get market chart with prices (hourly for <=90 days)
-            market_chart = await self._fetch(session, f"/coins/{symbol}/market_chart", {
-                "vs_currency": self.vs_currency,
-                "days": chart_days
-            })
 
-        # Build OHLCV DataFrame from market_chart prices (hourly)
+            c = current[symbol]
+            market_chart = await self._fetch(
+                session,
+                f"/coins/{symbol}/market_chart",
+                {
+                    "vs_currency": self.vs_currency,
+                    "days": chart_days,
+                },
+            )
+
         df = self._build_ohlcv_from_chart(market_chart)
-        
+        if df.empty:
+            return None
+
         data = MarketData(
             symbol=symbol,
             name=symbol.replace("-", " ").title(),
-            current_price=c[f"{self.vs_currency}"],
-            price_change_24h=c.get(f"{self.vs_currency}_24h_change", 0),
-            price_change_pct_24h=c.get(f"{self.vs_currency}_24h_change", 0),
-            volume_24h=c.get(f"{self.vs_currency}_24h_vol", 0),
-            market_cap=c.get(f"{self.vs_currency}_market_cap", 0),
+            current_price=float(c.get(self.vs_currency, 0)),
+            price_change_24h=float(c.get(f"{self.vs_currency}_24h_change", 0) or 0),
+            price_change_pct_24h=float(c.get(f"{self.vs_currency}_24h_change", 0) or 0),
+            volume_24h=float(c.get(f"{self.vs_currency}_24h_vol", 0) or 0),
+            market_cap=float(c.get(f"{self.vs_currency}_market_cap", 0) or 0),
             ohlcv=df,
-            last_updated=datetime.fromtimestamp(c.get("last_updated_at", time.time()))
+            last_updated=datetime.fromtimestamp(
+                c.get("last_updated_at", time.time()), tz=timezone.utc
+            ),
         )
-        
+
         self.cache.set(cache_key, data)
         return data
 
     def _build_ohlcv_from_chart(self, market_chart: dict) -> pd.DataFrame:
-        """Build hourly OHLCV from market_chart prices array"""
-        # market_chart["prices"] = [[timestamp, price], ...] hourly for <=90 days
+        """Build hourly OHLCV from CoinGecko market_chart prices array."""
         prices = market_chart.get("prices", [])
         volumes = market_chart.get("total_volumes", [])
-        
+
         if not prices:
             return pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
-        
-        # Convert to DataFrame
+
         price_df = pd.DataFrame(prices, columns=["timestamp", "price"])
-        price_df["timestamp"] = pd.to_datetime(price_df["timestamp"], unit="ms")
+        price_df["timestamp"] = pd.to_datetime(price_df["timestamp"], unit="ms", utc=True)
         price_df = price_df.set_index("timestamp")
-        
-        # Resample to 1H OHLCV
+
         ohlc = price_df["price"].resample("1h").ohlc()
-        vol_df = pd.DataFrame(volumes, columns=["timestamp", "volume"])
-        vol_df["timestamp"] = pd.to_datetime(vol_df["timestamp"], unit="ms")
-        vol_df = vol_df.set_index("timestamp")
-        vol = vol_df["volume"].resample("1h").sum()
-        
-        # Merge
-        df = pd.concat([ohlc, vol.rename("volume")], axis=1)
-        df = df.dropna()
-        
+
+        if volumes:
+            vol_df = pd.DataFrame(volumes, columns=["timestamp", "volume"])
+            vol_df["timestamp"] = pd.to_datetime(vol_df["timestamp"], unit="ms", utc=True)
+            vol_df = vol_df.set_index("timestamp")
+            vol = vol_df["volume"].resample("1h").mean()
+        else:
+            vol = pd.Series(0.0, index=ohlc.index)
+
+        df = pd.concat([ohlc, vol.rename("volume")], axis=1).dropna()
         return df[["open", "high", "low", "close", "volume"]]
 
     async def get_all_markets(self) -> Dict[str, MarketData]:
-        """Fetch all configured symbols"""
-        results = {}
+        """Fetch all configured CoinGecko symbols with per-symbol error isolation."""
+        results: Dict[str, MarketData] = {}
         chart_days = min(self.days_history, 90)
-        
+
         async with aiohttp.ClientSession() as session:
-            # Batch current prices
-            current = await self._fetch(session, "/simple/price", {
-                "ids": ",".join(self.symbols),
-                "vs_currencies": self.vs_currency,
-                "include_24hr_change": "true",
-                "include_24hr_vol": "true",
-                "include_market_cap": "true",
-                "include_last_updated_at": "true"
-            })
-            
+            current = await self._fetch(
+                session,
+                "/simple/price",
+                {
+                    "ids": ",".join(self.symbols),
+                    "vs_currencies": self.vs_currency,
+                    "include_24hr_change": "true",
+                    "include_24hr_vol": "true",
+                    "include_market_cap": "true",
+                    "include_last_updated_at": "true",
+                },
+            )
+
             for symbol in self.symbols:
-                if symbol in current:
-                    # Get market chart for hourly data
-                    market_chart = await self._fetch(session, f"/coins/{symbol}/market_chart", {
-                        "vs_currency": self.vs_currency,
-                        "days": chart_days
-                    })
-                    
+                if symbol not in current:
+                    continue
+                cache_key = f"coingecko_{symbol}_{self.days_history}d"
+                cached = self.cache.get(cache_key)
+                if cached:
+                    results[symbol] = cached
+                    continue
+
+                try:
+                    market_chart = await self._fetch(
+                        session,
+                        f"/coins/{symbol}/market_chart",
+                        {
+                            "vs_currency": self.vs_currency,
+                            "days": chart_days,
+                        },
+                    )
                     df = self._build_ohlcv_from_chart(market_chart)
+                    if df.empty:
+                        continue
                     c = current[symbol]
-                    
-                    results[symbol] = MarketData(
+                    md = MarketData(
                         symbol=symbol,
                         name=symbol.replace("-", " ").title(),
-                        current_price=c[f"{self.vs_currency}"],
-                        price_change_24h=c.get(f"{self.vs_currency}_24h_change", 0),
-                        price_change_pct_24h=c.get(f"{self.vs_currency}_24h_change", 0),
-                        volume_24h=c.get(f"{self.vs_currency}_24h_vol", 0),
-                        market_cap=c.get(f"{self.vs_currency}_market_cap", 0),
+                        current_price=float(c.get(self.vs_currency, 0)),
+                        price_change_24h=float(c.get(f"{self.vs_currency}_24h_change", 0) or 0),
+                        price_change_pct_24h=float(c.get(f"{self.vs_currency}_24h_change", 0) or 0),
+                        volume_24h=float(c.get(f"{self.vs_currency}_24h_vol", 0) or 0),
+                        market_cap=float(c.get(f"{self.vs_currency}_market_cap", 0) or 0),
                         ohlcv=df,
-                        last_updated=datetime.fromtimestamp(c.get("last_updated_at", time.time()))
+                        last_updated=datetime.fromtimestamp(
+                            c.get("last_updated_at", time.time()), tz=timezone.utc
+                        ),
                     )
-        
+                    self.cache.set(cache_key, md)
+                    results[symbol] = md
+                except Exception as e:
+                    logger.warning(f"CoinGecko skipped {symbol}: {e}")
+                    continue
+
         return results
-
-
-async def test():
-    import yaml
-    with open("config.yaml") as f:
-        config = yaml.safe_load(f)
-    
-    client = CoinGeckoClient(config)
-    data = await client.get_market_data("bitcoin")
-    print(f"BTC: ${data.current_price:,.2f} | 24h: {data.price_change_pct_24h:.2f}%")
-    print(f"OHLCV shape: {data.ohlcv.shape}")
-    print(data.ohlcv.tail())
-
-
-if __name__ == "__main__":
-    asyncio.run(test())

@@ -4,20 +4,28 @@
 data:
   binance:
     enabled: true
-    base_url: "https://api.binance.com"
+    # data-api.binance.vision is Binance's unrestricted public market data mirror (no US HTTP 451)
+    endpoints:
+      - "https://data-api.binance.vision"
+      - "https://api.binance.com"
+      - "https://api1.binance.com"
+      - "https://api2.binance.com"
+      - "https://api3.binance.com"
+      - "https://api4.binance.com"
     futures_url: "https://fapi.binance.com"
     quote_assets: ["USDT", "USDC"]
-    min_volume_usd: 500000      # Min $500k 24h quote volume
-    max_symbols: 100            # Max symbols to analyze
-    discovery_mode: "top_volume"  # top_volume, top_gainers, top_losers, high_volatility, all_liquid
-    interval: "1h"              # 1m, 5m, 15m, 1h, 4h, 1d
-    days_history: 90
-  
+    min_volume_usd: 1000000       # Min $1M 24h quote volume
+    max_symbols: 80               # Max symbols per discovery mode
+    max_concurrency: 8            # Concurrent async requests
+    discovery_mode: "top_volume"
+    interval: "1h"                # 1m, 5m, 15m, 1h, 4h, 1d
+    days_history: 45              # ~1000 hourly candles
+
   coingecko:
     enabled: true
     base_url: "https://api.coingecko.com/api/v3"
-    rate_limit: 30
-    symbols: 
+    rate_limit: 25
+    symbols:
       - "bitcoin"
       - "ethereum"
       - "solana"
@@ -29,32 +37,38 @@ data:
       - "fetch-ai"
       - "near"
     vs_currency: "usd"
-    days_history: 180
-  
+    days_history: 90
+
   polymarket:
     enabled: true
-    base_url: "https://clob.polymarket.dev"
-    scan_interval_min: 15
-    min_volume_24h: 1000
-    min_liquidity: 500
+    base_url: "https://clob.polymarket.com"
+    gamma_url: "https://gamma-api.polymarket.com"
+    scan_interval_min: 30
+    min_volume_24h: 2500
+    min_liquidity: 1000
 
   # Symbol Discovery Settings
   discovery:
     enabled: true
-    primary_source: "binance"     # binance or coingecko
-    modes:                        # Run multiple discovery modes
+    primary_source: "binance"
+    modes:
       - "top_volume"
       - "top_gainers"
-    combine_mode: "union"         # union or intersection
-    max_total_symbols: 150
+      - "high_volatility"
+    combine_mode: "union"
+    max_total_symbols: 80
     exclude_stablecoins: true
-    exclude_leverage_tokens: true  # UP/DOWN, BULL/BEAR
-    min_price_usd: 0.000001       # Filter dust
+    exclude_leverage_tokens: true
+    min_price_usd: 0.0000001
 
   cache:
     enabled: true
     ttl_seconds: 300
     path: "data/cache"
+
+# === Multi-Timeframe Analysis ===
+multi_timeframe:
+  enabled: true                   # Derives 4h & 1d trend confirmation from 1h OHLCV
 
 # === Strategies ===
 strategies:
@@ -102,18 +116,17 @@ strategies:
       squeeze_threshold: 0.05
     min_score: 0.5
 
-  # NEW STRATEGIES FOR MEME/ALTCOINS
   trend_following:
     enabled: true
     weight: 1.0
     params:
-      ema_trend: 200           # Long-term trend filter
-      ema_fast: 20             # Entry signal
-      ema_slow: 50             # Confirmation
+      ema_trend: 200
+      ema_fast: 20
+      ema_slow: 50
       adx_period: 14
-      adx_threshold: 25        # Strong trend
+      adx_threshold: 25
       atr_period: 14
-      atr_multiplier: 2.5      # Trailing stop
+      atr_multiplier: 2.5
     min_score: 0.55
 
   volume_breakout:
@@ -121,11 +134,11 @@ strategies:
     weight: 0.9
     params:
       volume_lookback: 20
-      volume_multiplier: 3.0   # 3x average volume
-      price_change_threshold: 0.03  # 3% move
+      volume_multiplier: 3.0
+      price_change_threshold: 0.03
       vwap_period: 20
       rsi_period: 14
-      rsi_max_entry: 70        # Don't chase overbought
+      rsi_max_entry: 70
     min_score: 0.5
 
   mean_reversion_scalp:
@@ -133,23 +146,27 @@ strategies:
     weight: 0.6
     params:
       bb_period: 20
-      bb_std: 2.5              # Wider bands for scalp
-      rsi_period: 7            # Faster RSI
+      bb_std: 2.5
+      rsi_period: 7
       rsi_extreme_low: 20
       rsi_extreme_high: 80
-      holding_periods: 12      # Max 12 bars hold
+      holding_periods: 12
     min_score: 0.5
 
 # === Backtest ===
 backtest:
+  max_symbols: 40                 # Walk-forward top N liquid symbols per run
+  fee_round_trip_pct: 0.0008      # 0.08% taker fee + slippage estimate
+  trade_notional_usd: 1000.0      # Normalized per-trade notional USD
+
   walk_forward:
-    train_window_days: 15      # Reduced for testing (CoinGecko limited data)
+    train_window_days: 15
     test_window_days: 5
     step_days: 5
     min_train_samples: 20
-  
+
   metrics:
-    min_trades: 10             # Reduced for testing
+    min_trades: 10
     max_drawdown: 0.50
     min_sharpe: 0.0
     min_win_rate: 0.30
@@ -158,11 +175,11 @@ backtest:
 
 # === Screening ===
 screening:
-  top_n: 30
+  top_n: 40
   min_confidence: 0.5
   min_risk_reward: 1.3
   max_spread_pct: 5.0
-  
+
   default_stop_loss_pct: 0.05
   default_take_profit_pct: 0.10
   default_position_size_pct: 0.02
@@ -172,32 +189,41 @@ futures:
   enabled: true
   default_leverage: 1
   max_leverage: 5
-  margin_mode: "isolated"        # isolated / cross
-  liq_buffer_pct: 0.10           # 10% buffer from SL to liq price
-  position_size_pct: 0.02        # 2% of portfolio per trade
-  portfolio_value_usdt: 100      # Base portfolio for calculations
-  
-  # Funding rate overrides (per symbol, 8h rate)
+  margin_mode: "isolated"         # isolated / cross
+  liq_buffer_pct: 0.10            # 10% buffer from SL to liquidation price
+  position_size_pct: 0.02         # 2% of portfolio per trade
+  portfolio_value_usdt: 1000      # Base portfolio for position sizing
+
+  # Fallback funding rate estimates (8h rate) when symbol is absent from live feeds
   funding_rates:
     BTCUSDT: 0.0001
     ETHUSDT: 0.0001
     default: 0.0002
 
+# === Optional Alerts (configured via GitHub Secrets) ===
+alerts:
+  enabled: true
+  min_confidence: 0.70
+  require_confluence: false
+  max_signals_per_run: 5
+  dashboard_url: "https://kurniawanjonathan77-cmyk.github.io/strategy-screener/"
+
 # === Output ===
 output:
   dashboard:
-    title: "Strategy Screener - Dynamic Discovery"
-    update_interval_min: 15
+    title: "Strategy Screener - Dynamic Multi-Timeframe Terminal"
+    repo_url: "https://github.com/kurniawanjonathan77-cmyk/strategy-screener"
+    update_interval_min: 30
     show_backtest: true
     show_signals: true
     show_futures: true
     theme: "dark"
-  
+
   formats:
     - json
     - html
 
 # === Schedule ===
 schedule:
-  cron: "*/15 * * * *"
+  cron: "*/30 * * * *"
   timezone: "UTC"

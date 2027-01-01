@@ -2,108 +2,108 @@ name: Strategy Screener
 
 on:
   schedule:
-    # Run every 15 minutes
-    - cron: '*/15 * * * *'
+    # Run every 30 minutes
+    - cron: '*/30 * * * *'
   workflow_dispatch:  # Manual trigger
   push:
     branches: [main]
     paths:
+      - '.github/workflows/screener.yml'
       - 'config.yaml'
       - 'src/**'
+      - 'tests/**'
       - 'requirements.txt'
+      - 'run.py'
 
 permissions:
-  contents: write  # Needed to push to gh-pages
+  contents: read
   pages: write
   id-token: write
 
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
 jobs:
-  screen:
+  screen-and-deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    
+    timeout-minutes: 20
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
-      
+
       - name: Setup Python
         uses: actions/setup-python@v6
         with:
           python-version: '3.11'
           cache: 'pip'
-      
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-      
+
+      - name: Run unit tests
+        run: |
+          python -m pytest -q
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+
       - name: Create directories
         run: |
           mkdir -p logs data/cache docs
-      
+
       - name: Run Strategy Screener
         run: |
           python run.py
         env:
           PYTHONPATH: ${{ github.workspace }}
-      
-      - name: Check for changes
-        id: changes
-        run: |
-          if git diff --quiet docs/; then
-            echo "changed=false" >> $GITHUB_OUTPUT
-          else
-            echo "changed=true" >> $GITHUB_OUTPUT
-          fi
-      
-      - name: Commit and push dashboard
-        if: steps.changes.outputs.changed == 'true'
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add docs/
-          git commit -m "📊 Update dashboard - $(date -u +'%Y-%m-%d %H:%M UTC')"
-          git push
-      
-      - name: Deploy to GitHub Pages
-        uses: peaceiris/actions-gh-pages@v4
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./docs
-          force_orphan: true
-          user_name: "github-actions[bot]"
-          user_email: "github-actions[bot]@users.noreply.github.com"
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
 
-  # Optional: Run backtest on schedule (less frequent)
-  backtest:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    needs: screen
-    if: github.event_name == 'schedule' && github.event.schedule == '0 0 * * 0'  # Weekly on Sunday
-    
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-      
-      - name: Setup Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: '3.11'
-          cache: 'pip'
-      
-      - name: Install deps
-        run: pip install -r requirements.txt
-      
-      - name: Run Extended Backtest
+      - name: Write run summary
         run: |
-          python -c "
-          from src.screener import StrategyScreener
-          import asyncio
-          screener = StrategyScreener()
-          asyncio.run(screener.run_screening())
-          "
-        env:
-          PYTHONPATH: ${{ github.workspace }}
+          python - <<'EOF'
+          import json, os, pathlib
+
+          summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
+          if not summary_file:
+              raise SystemExit(0)
+
+          s = json.loads(pathlib.Path("docs/summary.json").read_text(encoding="utf-8"))
+          sig = json.loads(pathlib.Path("docs/signals.json").read_text(encoding="utf-8"))
+          reg = s.get("market_regime", {})
+          lines = [
+              "## Strategy Screener Run Summary",
+              f"- **Market Regime:** `{reg.get('regime', 'N/A')}` (BTC ${reg.get('btc_price', 0):,.2f}, 24h {reg.get('btc_24h_pct', 0):+.2f}%)",
+              f"- **Symbols Scanned:** {s.get('discovered_symbols', 0)} | **Live Perp Feeds:** {s.get('live_futures_pairs', 0)}",
+              f"- **Active Signals:** {s.get('total_signals', 0)} | **Backtests:** {s.get('total_backtests', 0)}",
+              "",
+              "### Top Signals",
+              "| Symbol | Strategy | Side | Entry | R:R | Conf |",
+              "|--------|----------|------|-------|-----|------|",
+          ]
+          for item in sig.get("signals", [])[:10]:
+              lines.append(
+                  f"| {item['symbol']} | {item['strategy']} | {item['direction'].upper()} | {item['entry_price']} | {item['risk_reward']}:1 | {item['confidence']:.0%} |"
+              )
+          with open(summary_file, "a", encoding="utf-8") as f:
+              f.write("\n".join(lines) + "\n")
+          EOF
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./docs
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

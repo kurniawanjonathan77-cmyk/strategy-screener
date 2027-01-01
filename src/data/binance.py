@@ -1,11 +1,9 @@
-"""Binance Data Source - Public API (no API key needed for basic data)"""
+"""Binance Data Source - Public Market Data API (geo-block resilient, async batched)"""
 
 import asyncio
-import time
 from dataclasses import dataclass
-from datetime import datetime
-from pathlib import Path
-from typing import Dict, List, Optional
+from datetime import datetime, timezone
+from typing import Dict, List, Optional, Set, Tuple
 
 import aiohttp
 import pandas as pd
@@ -36,75 +34,153 @@ class SymbolInfo:
     volume_24h: float
     price_change_pct_24h: float
     quote_volume_24h: float
+    last_price: float = 0.0
+    price_change_24h: float = 0.0
+    high_24h: float = 0.0
+    low_24h: float = 0.0
+
+
+def resample_ohlcv(df: pd.DataFrame, rule: str = "4h") -> pd.DataFrame:
+    """Resample OHLCV DataFrame to a higher timeframe (e.g., '4h', '1D') without extra API calls."""
+    if df is None or df.empty:
+        return pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
+    resampled = (
+        df.resample(rule)
+        .agg(
+            {
+                "open": "first",
+                "high": "max",
+                "low": "min",
+                "close": "last",
+                "volume": "sum",
+            }
+        )
+        .dropna()
+    )
+    return resampled
 
 
 class BinanceClient:
+    # data-api.binance.vision is Binance's official unrestricted public market data mirror
+    # (works on US GitHub Actions runners without HTTP 451 geo-blocking).
+    DEFAULT_ENDPOINTS = [
+        "https://data-api.binance.vision",
+        "https://api.binance.com",
+        "https://api1.binance.com",
+        "https://api2.binance.com",
+        "https://api3.binance.com",
+        "https://api4.binance.com",
+    ]
+
     def __init__(self, config: dict):
         self.config = config["data"]["binance"]
         self.cache = Cache(config["data"]["cache"])
-        # Multiple endpoints for redundancy
-        self.endpoints = self.config.get("endpoints", [
-            "https://api.binance.com",
-            "https://api1.binance.com",
-            "https://api2.binance.com",
-            "https://api3.binance.com",
-            "https://api4.binance.com",
-        ])
+
+        configured_endpoints = self.config.get("endpoints")
+        if configured_endpoints:
+            # Always keep data-api.binance.vision at the front unless already present
+            endpoints = list(configured_endpoints)
+            if "https://data-api.binance.vision" not in endpoints:
+                endpoints.insert(0, "https://data-api.binance.vision")
+            self.endpoints = endpoints
+        else:
+            self.endpoints = list(self.DEFAULT_ENDPOINTS)
+
         self.base_url = self.endpoints[0]
         self.futures_url = self.config.get("futures_url", "https://fapi.binance.com")
-        self.quote_assets = self.config.get("quote_assets", ["USDT", "USDC"])
-        self.min_volume_usd = self.config.get("min_volume_usd", 1000000)
+        # Sort longest-first so suffix matching is unambiguous
+        self.quote_assets = sorted(
+            self.config.get("quote_assets", ["USDT", "USDC"]),
+            key=len,
+            reverse=True,
+        )
+        self.min_volume_usd = self.config.get("min_volume_usd", 1_000_000)
         self.max_symbols = self.config.get("max_symbols", 100)
+        self.max_concurrency = self.config.get("max_concurrency", 8)
+
         self._endpoint_index = 0
-        self._last_request = 0
-        self._min_interval = 0.1
-        self._consecutive_failures = 0
-        self._max_failures_before_switch = 3
+        self._blocked_endpoints: Set[str] = set()
+        self._ticker_map: Dict[str, SymbolInfo] = {}
 
-    async def _rate_limit_wait(self):
-        elapsed = time.time() - self._last_request
-        if elapsed < self._min_interval:
-            await asyncio.sleep(self._min_interval - elapsed)
-        self._last_request = time.time()
+    def _split_symbol(self, symbol: str) -> Optional[Tuple[str, str]]:
+        """Split a Binance symbol into (base_asset, quote_asset) if it matches configured quotes."""
+        for quote in self.quote_assets:
+            if symbol.endswith(quote) and len(symbol) > len(quote):
+                return symbol[: -len(quote)], quote
+        return None
 
-    def _get_current_url(self, path: str) -> str:
-        return f"{self.base_url}{path}"
+    def _pick_next_endpoint(self) -> Optional[str]:
+        """Rotate to the next non-blocked endpoint."""
+        for _ in range(len(self.endpoints)):
+            self._endpoint_index = (self._endpoint_index + 1) % len(self.endpoints)
+            candidate = self.endpoints[self._endpoint_index]
+            if candidate not in self._blocked_endpoints:
+                self.base_url = candidate
+                logger.warning(f"Switched Binance endpoint to: {self.base_url}")
+                return candidate
+        return None
 
-    def _rotate_endpoint(self):
-        self._endpoint_index = (self._endpoint_index + 1) % len(self.endpoints)
-        self.base_url = self.endpoints[self._endpoint_index]
-        logger.warning(f"Rotated to endpoint: {self.base_url}")
+    async def _fetch(self, session: aiohttp.ClientSession, path: str, params: dict = None):
+        """Fetch JSON from Binance with instant failover on HTTP 451/403 geo-blocks."""
+        if len(self._blocked_endpoints) >= len(self.endpoints):
+            raise RuntimeError("All Binance endpoints are blocked or unreachable")
 
-    async def _fetch(self, session: aiohttp.ClientSession, path: str, params: dict = None) -> dict:
-        await self._rate_limit_wait()
-        max_retries = len(self.endpoints)
-        
-        for attempt in range(max_retries):
-            url = self._get_current_url(path)
+        if self.base_url in self._blocked_endpoints:
+            if not self._pick_next_endpoint():
+                raise RuntimeError("All Binance endpoints are blocked or unreachable")
+
+        tried = 0
+        max_attempts = len(self.endpoints)
+
+        while tried < max_attempts:
+            tried += 1
+            url = f"{self.base_url}{path}"
             try:
-                async with session.get(url, params=params, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                async with session.get(
+                    url,
+                    params=params,
+                    timeout=aiohttp.ClientTimeout(total=12),
+                ) as resp:
+                    if resp.status in (451, 403):
+                        logger.warning(
+                            f"Binance endpoint {self.base_url} returned HTTP {resp.status} (geo-blocked); disabling endpoint"
+                        )
+                        self._blocked_endpoints.add(self.base_url)
+                        if not self._pick_next_endpoint():
+                            raise aiohttp.ClientResponseError(
+                                resp.request_info,
+                                resp.history,
+                                status=resp.status,
+                                message="All Binance endpoints geo-blocked",
+                            )
+                        continue
+
                     if resp.status == 429:
-                        logger.warning("Binance rate limited, waiting 5s")
-                        await asyncio.sleep(5)
-                        return await self._fetch(session, path, params)
+                        retry_after = min(int(resp.headers.get("Retry-After", "5")), 15)
+                        logger.warning(f"Binance rate limited (429), sleeping {retry_after}s")
+                        await asyncio.sleep(retry_after)
+                        continue
+
+                    if resp.status == 400:
+                        # Invalid symbol or parameter; don't rotate endpoint
+                        text = await resp.text()
+                        raise ValueError(f"Binance 400 for {path} {params}: {text[:120]}")
+
                     resp.raise_for_status()
-                    self._consecutive_failures = 0
                     return await resp.json()
-            except (aiohttp.ClientError, asyncio.TimeoutError) as e:
-                self._consecutive_failures += 1
-                logger.warning(f"Binance endpoint {self.base_url} failed ({self._consecutive_failures}x): {e}")
-                if self._consecutive_failures >= self._max_failures_before_switch:
-                    self._rotate_endpoint()
-                    self._consecutive_failures = 0
-                if attempt == max_retries - 1:
-                    raise
-                await asyncio.sleep(1)
-            except Exception as e:
-                logger.error(f"Binance fetch error {url}: {e}")
+
+            except ValueError:
                 raise
+            except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+                logger.warning(f"Binance endpoint {self.base_url} error: {e}")
+                if not self._pick_next_endpoint():
+                    raise
+                await asyncio.sleep(0.5)
+
+        raise RuntimeError(f"Failed to fetch {path} after {max_attempts} endpoint attempts")
 
     async def get_exchange_info(self) -> List[SymbolInfo]:
-        """Get all trading pairs info"""
+        """Get all active trading pairs info."""
         cache_key = "binance_exchange_info"
         cached = self.cache.get(cache_key)
         if cached:
@@ -112,46 +188,73 @@ class BinanceClient:
 
         async with aiohttp.ClientSession() as session:
             data = await self._fetch(session, "/api/v3/exchangeInfo")
-        
+
         symbols = []
         for s in data.get("symbols", []):
-            if s["status"] == "TRADING" and s["quoteAsset"] in self.quote_assets:
-                symbols.append(SymbolInfo(
-                    symbol=s["symbol"],
-                    base_asset=s["baseAsset"],
-                    quote_asset=s["quoteAsset"],
-                    status=s["status"],
-                    volume_24h=0,
-                    price_change_pct_24h=0,
-                    quote_volume_24h=0
-                ))
-        
+            if s.get("status") == "TRADING" and s.get("quoteAsset") in self.quote_assets:
+                symbols.append(
+                    SymbolInfo(
+                        symbol=s["symbol"],
+                        base_asset=s["baseAsset"],
+                        quote_asset=s["quoteAsset"],
+                        status=s["status"],
+                        volume_24h=0.0,
+                        price_change_pct_24h=0.0,
+                        quote_volume_24h=0.0,
+                    )
+                )
+
         self.cache.set(cache_key, symbols)
         return symbols
 
-    async def get_24h_tickers(self) -> List[SymbolInfo]:
-        """Get 24h ticker statistics for all pairs"""
+    async def get_24h_tickers(self, session: Optional[aiohttp.ClientSession] = None) -> List[SymbolInfo]:
+        """Get 24h ticker statistics for all pairs in a single request."""
         cache_key = "binance_24h_tickers"
         cached = self.cache.get(cache_key)
         if cached:
+            self._ticker_map = {t.symbol: t for t in cached}
             return cached
 
-        async with aiohttp.ClientSession() as session:
+        own_session = session is None
+        if own_session:
+            session = aiohttp.ClientSession()
+
+        try:
             data = await self._fetch(session, "/api/v3/ticker/24hr")
-        
-        tickers = []
+        finally:
+            if own_session:
+                await session.close()
+
+        tickers: List[SymbolInfo] = []
         for t in data:
-            if t["symbol"].endswith(tuple(self.quote_assets)):
-                tickers.append(SymbolInfo(
-                    symbol=t["symbol"],
-                    base_asset=t["symbol"].replace(t["quoteAsset"], ""),
-                    quote_asset=t["quoteAsset"],
-                    status="TRADING",
-                    volume_24h=float(t["volume"]),
-                    price_change_pct_24h=float(t["priceChangePercent"]),
-                    quote_volume_24h=float(t["quoteVolume"])
-                ))
-        
+            sym = t.get("symbol", "")
+            split = self._split_symbol(sym)
+            if not split:
+                continue
+            base_asset, quote_asset = split
+            try:
+                last_price = float(t.get("lastPrice", 0))
+                if last_price <= 0:
+                    continue
+                tickers.append(
+                    SymbolInfo(
+                        symbol=sym,
+                        base_asset=base_asset,
+                        quote_asset=quote_asset,
+                        status="TRADING",
+                        volume_24h=float(t.get("volume", 0)),
+                        price_change_pct_24h=float(t.get("priceChangePercent", 0)),
+                        quote_volume_24h=float(t.get("quoteVolume", 0)),
+                        last_price=last_price,
+                        price_change_24h=float(t.get("priceChange", 0)),
+                        high_24h=float(t.get("highPrice", 0)),
+                        low_24h=float(t.get("lowPrice", 0)),
+                    )
+                )
+            except (ValueError, TypeError):
+                continue
+
+        self._ticker_map = {t.symbol: t for t in tickers}
         self.cache.set(cache_key, tickers)
         return tickers
 
@@ -161,15 +264,24 @@ class BinanceClient:
         - top_volume: Highest quote volume (most liquid)
         - top_gainers: Biggest 24h % gain
         - top_losers: Biggest 24h % loss
-        - high_volatility: Highest ATR/price ratio
-        - new_listings: Recently added (requires exchange info comparison)
+        - high_volatility: Highest 24h (high-low)/last range
         - all_liquid: All above min volume
         """
         tickers = await self.get_24h_tickers()
-        
-        # Filter by min volume
         tickers = [t for t in tickers if t.quote_volume_24h >= self.min_volume_usd]
-        
+
+        # Deduplicate base assets (prefer USDT over USDC so BTCUSDT & BTCUSDC aren't duplicated)
+        preferred_by_base: Dict[str, SymbolInfo] = {}
+        for t in tickers:
+            existing = preferred_by_base.get(t.base_asset)
+            if existing is None:
+                preferred_by_base[t.base_asset] = t
+            elif existing.quote_asset != "USDT" and t.quote_asset == "USDT":
+                preferred_by_base[t.base_asset] = t
+            elif existing.quote_asset == t.quote_asset and t.quote_volume_24h > existing.quote_volume_24h:
+                preferred_by_base[t.base_asset] = t
+        tickers = list(preferred_by_base.values())
+
         if mode == "top_volume":
             tickers.sort(key=lambda x: x.quote_volume_24h, reverse=True)
         elif mode == "top_gainers":
@@ -177,120 +289,177 @@ class BinanceClient:
         elif mode == "top_losers":
             tickers.sort(key=lambda x: x.price_change_pct_24h)
         elif mode == "high_volatility":
-            # Would need price data, fallback to volume
-            tickers.sort(key=lambda x: x.quote_volume_24h, reverse=True)
-        elif mode == "all_liquid":
-            tickers.sort(key=lambda x: x.quote_volume_24h, reverse=True)
+            tickers.sort(
+                key=lambda x: (x.high_24h - x.low_24h) / x.last_price if x.last_price > 0 else 0,
+                reverse=True,
+            )
         else:
             tickers.sort(key=lambda x: x.quote_volume_24h, reverse=True)
-        
-        symbols = [t.symbol for t in tickers[:self.max_symbols]]
+
+        symbols = [t.symbol for t in tickers[: self.max_symbols]]
         logger.info(f"Discovered {len(symbols)} symbols via {mode}")
         return symbols
 
-    async def get_klines(self, symbol: str, interval: str = "1h", limit: int = 500) -> pd.DataFrame:
-        """Get OHLCV klines"""
+    async def get_klines(
+        self,
+        symbol: str,
+        interval: str = "1h",
+        limit: int = 500,
+        session: Optional[aiohttp.ClientSession] = None,
+    ) -> pd.DataFrame:
+        """Get OHLCV klines."""
         cache_key = f"binance_klines_{symbol}_{interval}_{limit}"
         cached = self.cache.get(cache_key)
-        if cached:
+        if cached is not None:
             return cached
 
         params = {
             "symbol": symbol,
             "interval": interval,
-            "limit": min(limit, 1000)
+            "limit": min(limit, 1000),
         }
-        
-        async with aiohttp.ClientSession() as session:
+
+        own_session = session is None
+        if own_session:
+            session = aiohttp.ClientSession()
+
+        try:
             data = await self._fetch(session, "/api/v3/klines", params)
-        
-        df = pd.DataFrame(data, columns=[
-            "timestamp", "open", "high", "low", "close", "volume",
-            "close_time", "quote_volume", "trades", "taker_buy_base",
-            "taker_buy_quote", "ignore"
-        ])
-        
-        df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms")
-        for col in ["open", "high", "low", "close", "volume", "quote_volume"]:
+        finally:
+            if own_session:
+                await session.close()
+
+        if not data:
+            return pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
+
+        df = pd.DataFrame(
+            data,
+            columns=[
+                "timestamp",
+                "open",
+                "high",
+                "low",
+                "close",
+                "volume",
+                "close_time",
+                "quote_volume",
+                "trades",
+                "taker_buy_base",
+                "taker_buy_quote",
+                "ignore",
+            ],
+        )
+
+        df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms", utc=True)
+        for col in ["open", "high", "low", "close", "volume"]:
             df[col] = df[col].astype(float)
-        
+
         df = df[["timestamp", "open", "high", "low", "close", "volume"]]
         df = df.set_index("timestamp").sort_index()
-        
+
         self.cache.set(cache_key, df)
         return df
 
-    async def get_market_data(self, symbol: str, interval: str = "1h", days: int = 90) -> Optional[MarketData]:
-        """Get complete market data for a symbol"""
-        cache_key = f"binance_market_{symbol}_{days}d"
+    async def get_market_data(
+        self,
+        symbol: str,
+        interval: str = "1h",
+        days: int = 90,
+        session: Optional[aiohttp.ClientSession] = None,
+    ) -> Optional[MarketData]:
+        """Get complete market data for a symbol (reuses cached bulk 24h ticker)."""
+        cache_key = f"binance_market_{symbol}_{interval}_{days}d"
         cached = self.cache.get(cache_key)
         if cached:
             return cached
 
-        # Calculate limit based on days and interval
         interval_minutes = {"1m": 1, "5m": 5, "15m": 15, "1h": 60, "4h": 240, "1d": 1440}
-        minutes_per_day = 1440
-        limit = min(1000, (days * minutes_per_day) // interval_minutes.get(interval, 60))
-        
+        limit = min(1000, max(100, (days * 1440) // interval_minutes.get(interval, 60)))
+
+        own_session = session is None
+        if own_session:
+            session = aiohttp.ClientSession()
+
         try:
-            # Get klines
-            df = await self.get_klines(symbol, interval, limit)
-            
-            # Get 24h ticker for current stats
-            params = {"symbol": symbol}
-            async with aiohttp.ClientSession() as session:
-                ticker = await self._fetch(session, "/api/v3/ticker/24hr", params)
-            
+            df = await self.get_klines(symbol, interval, limit, session=session)
+            if df.empty:
+                return None
+
+            ticker_info = self._ticker_map.get(symbol)
+            if ticker_info is None:
+                try:
+                    raw = await self._fetch(session, "/api/v3/ticker/24hr", {"symbol": symbol})
+                    last_price = float(raw["lastPrice"])
+                    price_change = float(raw["priceChange"])
+                    price_change_pct = float(raw["priceChangePercent"])
+                    volume_24h = float(raw["volume"])
+                    quote_volume_24h = float(raw["quoteVolume"])
+                except Exception:
+                    last_price = float(df["close"].iloc[-1])
+                    prev_24 = float(df["close"].iloc[-25]) if len(df) > 25 else last_price
+                    price_change = last_price - prev_24
+                    price_change_pct = (price_change / prev_24 * 100) if prev_24 > 0 else 0.0
+                    volume_24h = float(df["volume"].tail(24).sum())
+                    quote_volume_24h = volume_24h * last_price
+            else:
+                last_price = ticker_info.last_price or float(df["close"].iloc[-1])
+                price_change = ticker_info.price_change_24h
+                price_change_pct = ticker_info.price_change_pct_24h
+                volume_24h = ticker_info.volume_24h
+                quote_volume_24h = ticker_info.quote_volume_24h
+
             data = MarketData(
                 symbol=symbol,
                 name=symbol,
-                current_price=float(ticker["lastPrice"]),
-                price_change_24h=float(ticker["priceChange"]),
-                price_change_pct_24h=float(ticker["priceChangePercent"]),
-                volume_24h=float(ticker["volume"]),
-                quote_volume_24h=float(ticker["quoteVolume"]),
+                current_price=last_price,
+                price_change_24h=price_change,
+                price_change_pct_24h=price_change_pct,
+                volume_24h=volume_24h,
+                quote_volume_24h=quote_volume_24h,
                 ohlcv=df,
-                last_updated=datetime.utcnow()
+                last_updated=datetime.now(timezone.utc),
             )
-            
+
             self.cache.set(cache_key, data)
             return data
-            
+
         except Exception as e:
-            logger.error(f"Error getting market data for {symbol}: {e}")
+            logger.debug(f"Could not fetch market data for {symbol}: {e}")
             return None
+        finally:
+            if own_session:
+                await session.close()
 
-    async def get_multiple_market_data(self, symbols: List[str], interval: str = "1h", days: int = 90) -> Dict[str, MarketData]:
-        """Get market data for multiple symbols"""
-        results = {}
-        for symbol in symbols:
-            data = await self.get_market_data(symbol, interval, days)
-            if data:
-                results[symbol] = data
-            await asyncio.sleep(0.05)  # Rate limit
+    async def get_multiple_market_data(
+        self,
+        symbols: List[str],
+        interval: str = "1h",
+        days: int = 90,
+    ) -> Dict[str, MarketData]:
+        """Concurrently fetch market data for multiple symbols using a shared session."""
+        if not symbols or len(self._blocked_endpoints) >= len(self.endpoints):
+            return {}
+
+        sem = asyncio.Semaphore(self.max_concurrency)
+        results: Dict[str, MarketData] = {}
+
+        connector = aiohttp.TCPConnector(limit=self.max_concurrency * 2)
+        async with aiohttp.ClientSession(connector=connector) as session:
+            # Ensure ticker map is populated once so each symbol only needs 1 klines call
+            if not self._ticker_map:
+                try:
+                    await self.get_24h_tickers(session=session)
+                except Exception as e:
+                    logger.warning(f"Bulk 24h ticker prefetch skipped: {e}")
+
+            async def _fetch_one(sym: str):
+                async with sem:
+                    if len(self._blocked_endpoints) >= len(self.endpoints):
+                        return
+                    data = await self.get_market_data(sym, interval, days, session=session)
+                    if data is not None:
+                        results[sym] = data
+
+            await asyncio.gather(*[_fetch_one(sym) for sym in symbols], return_exceptions=True)
+
         return results
-
-
-async def test():
-    import yaml
-    with open("config.yaml") as f:
-        config = yaml.safe_load(f)
-    
-    client = BinanceClient(config)
-    
-    # Test symbol discovery
-    symbols = await client.discover_symbols("top_volume")
-    print(f"Top volume symbols: {symbols[:10]}")
-    
-    symbols = await client.discover_symbols("top_gainers")
-    print(f"Top gainers: {symbols[:10]}")
-    
-    # Test market data
-    data = await client.get_market_data("BTCUSDT")
-    if data:
-        print(f"BTCUSDT: ${data.current_price:,.2f} | 24h: {data.price_change_pct_24h:.2f}% | Vol: ${data.quote_volume_24h:,.0f}")
-        print(f"OHLCV rows: {len(data.ohlcv)}")
-
-
-if __name__ == "__main__":
-    asyncio.run(test())

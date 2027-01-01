@@ -1,12 +1,11 @@
 """Trend Following Strategy - EMA Trend + ADX + ATR Trailing"""
 
-from datetime import datetime
-from typing import Dict, Optional
+from typing import Optional
 
 import numpy as np
 import pandas as pd
 
-from src.strategies.base import BaseStrategy, Signal, add_common_indicators
+from src.strategies.base import BaseStrategy, Signal, add_common_indicators, safe_bool, safe_float
 
 
 class TrendFollowingStrategy(BaseStrategy):
@@ -22,143 +21,139 @@ class TrendFollowingStrategy(BaseStrategy):
 
     def calculate_indicators(self, df: pd.DataFrame) -> pd.DataFrame:
         df = add_common_indicators(df)
-        
-        # ADX (Average Directional Index)
         df = self._calculate_adx(df)
-        
-        # Trend EMAs
-        df[f"ema_{self.ema_trend}"] = df["close"].ewm(span=self.ema_trend, adjust=False).mean()
-        df[f"ema_{self.ema_fast}"] = df["close"].ewm(span=self.ema_fast, adjust=False).mean()
-        df[f"ema_{self.ema_slow}"] = df["close"].ewm(span=self.ema_slow, adjust=False).mean()
-        
-        # Trend alignment
-        df["trend_up"] = (df["close"] > df[f"ema_{self.ema_trend}"]) & \
-                         (df[f"ema_{self.ema_fast}"] > df[f"ema_{self.ema_slow}"])
-        df["trend_down"] = (df["close"] < df[f"ema_{self.ema_trend}"]) & \
-                           (df[f"ema_{self.ema_fast}"] < df[f"ema_{self.ema_slow}"])
-        
-        # Pullback detection
-        df["pullback_long"] = df["trend_up"] & (df["close"] < df[f"ema_{self.ema_fast}"]) & \
-                              (df["close"] > df[f"ema_{self.ema_slow}"])
-        df["pullback_short"] = df["trend_down"] & (df["close"] > df[f"ema_{self.ema_fast}"]) & \
-                               (df["close"] < df[f"ema_{self.ema_slow}"])
-        
-        # ATR for trailing stop
+
+        trend_col = f"ema_{self.ema_trend}"
+        fast_col = f"ema_{self.ema_fast}"
+        slow_col = f"ema_{self.ema_slow}"
+        df[trend_col] = df["close"].ewm(span=self.ema_trend, adjust=False).mean()
+        df[fast_col] = df["close"].ewm(span=self.ema_fast, adjust=False).mean()
+        df[slow_col] = df["close"].ewm(span=self.ema_slow, adjust=False).mean()
+
+        df["trend_up"] = (df["close"] > df[trend_col]) & (df[fast_col] > df[slow_col])
+        df["trend_down"] = (df["close"] < df[trend_col]) & (df[fast_col] < df[slow_col])
+
+        df["pullback_long"] = (
+            df["trend_up"] & (df["close"] < df[fast_col]) & (df["close"] > df[slow_col])
+        )
+        df["pullback_short"] = (
+            df["trend_down"] & (df["close"] > df[fast_col]) & (df["close"] < df[slow_col])
+        )
+
         df["trailing_stop_long"] = df["close"] - df["atr_14"] * self.atr_multiplier
         df["trailing_stop_short"] = df["close"] + df["atr_14"] * self.atr_multiplier
-        
+
         return df
 
     def _calculate_adx(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Calculate ADX indicator"""
         high = df["high"]
         low = df["low"]
         close = df["close"]
-        
-        # True Range
+
         tr1 = high - low
-        tr2 = abs(high - close.shift())
-        tr3 = abs(low - close.shift())
+        tr2 = (high - close.shift()).abs()
+        tr3 = (low - close.shift()).abs()
         tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
-        
-        # Directional Movement
+
         up_move = high - high.shift()
         down_move = low.shift() - low
-        
-        plus_dm = np.where((up_move > down_move) & (up_move > 0), up_move, 0)
-        minus_dm = np.where((down_move > up_move) & (down_move > 0), down_move, 0)
-        
-        # Smoothed values
-        atr = tr.ewm(alpha=1/self.adx_period, adjust=False).mean()
-        plus_di = 100 * pd.Series(plus_dm, index=df.index).ewm(alpha=1/self.adx_period, adjust=False).mean() / atr
-        minus_di = 100 * pd.Series(minus_dm, index=df.index).ewm(alpha=1/self.adx_period, adjust=False).mean() / atr
-        
-        dx = 100 * abs(plus_di - minus_di) / (plus_di + minus_di)
-        adx = dx.ewm(alpha=1/self.adx_period, adjust=False).mean()
-        
-        df["adx"] = adx
-        df["plus_di"] = plus_di
-        df["minus_di"] = minus_di
-        
+
+        plus_dm = np.where((up_move > down_move) & (up_move > 0), up_move, 0.0)
+        minus_dm = np.where((down_move > up_move) & (down_move > 0), down_move, 0.0)
+
+        atr = tr.ewm(alpha=1.0 / self.adx_period, adjust=False).mean().replace(0, np.nan)
+        plus_di = 100.0 * pd.Series(plus_dm, index=df.index).ewm(alpha=1.0 / self.adx_period, adjust=False).mean() / atr
+        minus_di = 100.0 * pd.Series(minus_dm, index=df.index).ewm(alpha=1.0 / self.adx_period, adjust=False).mean() / atr
+
+        di_sum = (plus_di + minus_di).replace(0, np.nan)
+        dx = 100.0 * (plus_di - minus_di).abs() / di_sum
+        adx = dx.ewm(alpha=1.0 / self.adx_period, adjust=False).mean()
+
+        df["adx"] = adx.fillna(0.0)
+        df["plus_di"] = plus_di.fillna(0.0)
+        df["minus_di"] = minus_di.fillna(0.0)
         return df
 
-    def generate_signal(self, df: pd.DataFrame, symbol: str) -> Optional[Signal]:
+    def generate_signal(
+        self, df: pd.DataFrame, symbol: str, precomputed: bool = False
+    ) -> Optional[Signal]:
         if len(df) < max(self.ema_trend, self.adx_period) + 20:
             return None
-        
-        df = self.calculate_indicators(df)
+
+        if not precomputed:
+            df = self.calculate_indicators(df)
         latest = df.iloc[-1]
         prev = df.iloc[-2]
-        
-        current_price = latest["close"]
-        adx = latest.get("adx", 0)
-        plus_di = latest.get("plus_di", 0)
-        minus_di = latest.get("minus_di", 0)
-        
-        trend_up = latest.get("trend_up", False)
-        trend_down = latest.get("trend_down", False)
-        pullback_long = latest.get("pullback_long", False)
-        pullback_short = latest.get("pullback_short", False)
-        
+
+        current_price = safe_float(latest["close"])
+        if current_price <= 0:
+            return None
+
+        adx = safe_float(latest.get("adx", 0.0))
+        prev_adx = safe_float(prev.get("adx", 0.0))
+        plus_di = safe_float(latest.get("plus_di", 0.0))
+        minus_di = safe_float(latest.get("minus_di", 0.0))
+
+        if adx < self.adx_threshold:
+            return None
+
+        trend_up = safe_bool(latest.get("trend_up", False))
+        trend_down = safe_bool(latest.get("trend_down", False))
+        pullback_long = safe_bool(latest.get("pullback_long", False))
+        pullback_short = safe_bool(latest.get("pullback_short", False))
+
         long_score = 0
         short_score = 0
         reasons = []
-        
-        # Strong trend required
-        if adx < self.adx_threshold:
-            return None
-        
-        # Long: Uptrend + pullback to fast EMA + DI+ > DI-
+
         if trend_up and pullback_long and plus_di > minus_di:
             long_score += 3
             reasons.append(f"Uptrend pullback (ADX={adx:.0f})")
-        
-        # Short: Downtrend + pullback to fast EMA + DI- > DI+
+
         if trend_down and pullback_short and minus_di > plus_di:
             short_score += 3
             reasons.append(f"Downtrend pullback (ADX={adx:.0f})")
-        
-        # Trend continuation (break of pullback)
-        if trend_up and latest["close"] > prev["high"] and plus_di > minus_di:
+
+        if trend_up and current_price > safe_float(prev["high"]) and plus_di > minus_di:
             long_score += 2
             reasons.append("Trend continuation breakout")
-        if trend_down and latest["close"] < prev["low"] and minus_di > plus_di:
+        if trend_down and current_price < safe_float(prev["low"]) and minus_di > plus_di:
             short_score += 2
             reasons.append("Downtrend continuation")
-        
-        # Volume confirmation
-        if latest.get("volume_ratio", 1) > 1.2:
+
+        if safe_float(latest.get("volume_ratio", 1.0), 1.0) > 1.2:
             if long_score > short_score:
                 long_score += 1
-            else:
+            elif short_score > long_score:
                 short_score += 1
             reasons.append("Volume confirmation")
-        
-        # ADX rising = trend strengthening
-        if latest.get("adx", 0) > prev.get("adx", 0):
+
+        if adx > prev_adx:
             if long_score > short_score:
                 long_score += 1
-            else:
+            elif short_score > long_score:
                 short_score += 1
             reasons.append("ADX rising")
-        
-        if long_score >= 2:
+
+        if long_score >= 2 and long_score > short_score:
             direction = "long"
             confidence = min(0.85, 0.5 + long_score * 0.1)
             entry = current_price
-            stop = latest.get("trailing_stop_long", current_price * 0.95)
-            target = current_price * 1.15  # 1.5:1 minimum, let winners run
-        elif short_score >= 2:
+            raw_stop = safe_float(latest.get("trailing_stop_long", current_price * 0.95), current_price * 0.95)
+            stop = raw_stop if 0 < raw_stop < entry * 0.995 else current_price * 0.95
+            target = current_price * 1.15
+        elif short_score >= 2 and short_score > long_score:
             direction = "short"
             confidence = min(0.85, 0.5 + short_score * 0.1)
             entry = current_price
-            stop = latest.get("trailing_stop_short", current_price * 1.05)
+            raw_stop = safe_float(latest.get("trailing_stop_short", current_price * 1.05), current_price * 1.05)
+            stop = raw_stop if raw_stop > entry * 1.005 else current_price * 1.05
             target = current_price * 0.85
         else:
             return None
-        
-        risk_reward = abs(target - entry) / abs(entry - stop)
-        
+
+        risk_reward = self._calculate_risk_reward(entry, stop, target)
+
         signal = Signal(
             symbol=symbol,
             strategy=self.name,
@@ -173,17 +168,15 @@ class TrendFollowingStrategy(BaseStrategy):
                 "adx": round(adx, 1),
                 "plus_di": round(plus_di, 1),
                 "minus_di": round(minus_di, 1),
-                "trend_up": trend_up,
-                "trend_down": trend_down,
-                "pullback_long": pullback_long,
-                "pullback_short": pullback_short,
-                "ema_trend": round(latest.get(f"ema_{self.ema_trend}", 0), 2),
+                "trend_up": bool(trend_up),
+                "trend_down": bool(trend_down),
+                "pullback_long": bool(pullback_long),
+                "pullback_short": bool(pullback_short),
+                "ema_trend": round(safe_float(latest.get(f"ema_{self.ema_trend}", 0.0)), 6),
                 "reasons": reasons,
-                "long_score": long_score,
-                "short_score": short_score
-            }
+                "long_score": int(long_score),
+                "short_score": int(short_score),
+            },
         )
-        
-        if self._validate_signal(signal):
-            return signal
-        return None
+
+        return signal if self._validate_signal(signal) else None

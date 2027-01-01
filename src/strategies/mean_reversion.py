@@ -1,12 +1,11 @@
 """Mean Reversion Strategy - RSI, Bollinger Bands, Z-Score"""
 
-from datetime import datetime
-from typing import Dict, Optional
+from typing import Optional
 
 import numpy as np
 import pandas as pd
 
-from src.strategies.base import BaseStrategy, Signal, add_common_indicators
+from src.strategies.base import BaseStrategy, Signal, add_common_indicators, safe_float
 
 
 class MeanReversionStrategy(BaseStrategy):
@@ -22,78 +21,79 @@ class MeanReversionStrategy(BaseStrategy):
 
     def calculate_indicators(self, df: pd.DataFrame) -> pd.DataFrame:
         df = add_common_indicators(df)
-        
-        # RSI
+
         rsi_col = f"rsi_{self.rsi_period}"
         if rsi_col not in df.columns:
             delta = df["close"].diff()
-            gain = (delta.where(delta > 0, 0)).rolling(self.rsi_period).mean()
-            loss = (-delta.where(delta < 0, 0)).rolling(self.rsi_period).mean()
-            rs = gain / loss
-            df[rsi_col] = 100 - (100 / (1 + rs))
-        
-        # Bollinger Bands position
-        df["bb_pct"] = (df["close"] - df["bb_lower"]) / (df["bb_upper"] - df["bb_lower"])
-        
-        # Z-Score
+            gain = delta.where(delta > 0, 0.0).rolling(self.rsi_period).mean()
+            loss = (-delta.where(delta < 0, 0.0)).rolling(self.rsi_period).mean()
+            rs = gain / loss.replace(0, np.nan)
+            df[rsi_col] = (100.0 - (100.0 / (1.0 + rs))).fillna(50.0)
+
+        bb_mid = df["close"].rolling(self.bb_period).mean()
+        bb_std_val = df["close"].rolling(self.bb_period).std()
+        bb_upper = bb_mid + self.bb_std * bb_std_val
+        bb_lower = bb_mid - self.bb_std * bb_std_val
+        df["bb_pct"] = (df["close"] - bb_lower) / (bb_upper - bb_lower).replace(0, np.nan)
+
         z_col = f"zscore_{self.zscore_period}"
         if z_col not in df.columns:
             mean = df["close"].rolling(self.zscore_period).mean()
-            std = df["close"].rolling(self.zscore_period).std()
+            std = df["close"].rolling(self.zscore_period).std().replace(0, np.nan)
             df[z_col] = (df["close"] - mean) / std
-        
+
         return df
 
-    def generate_signal(self, df: pd.DataFrame, symbol: str) -> Optional[Signal]:
+    def generate_signal(
+        self, df: pd.DataFrame, symbol: str, precomputed: bool = False
+    ) -> Optional[Signal]:
         if len(df) < max(self.rsi_period, self.bb_period, self.zscore_period) + 10:
             return None
-        
-        df = self.calculate_indicators(df)
+
+        if not precomputed:
+            df = self.calculate_indicators(df)
         latest = df.iloc[-1]
-        prev = df.iloc[-2]
-        
-        current_price = latest["close"]
-        rsi = latest.get(f"rsi_{self.rsi_period}", 50)
-        bb_pct = latest.get("bb_pct", 0.5)
-        zscore = latest.get(f"zscore_{self.zscore_period}", 0)
-        
-        # Mean reversion signals
+
+        current_price = safe_float(latest["close"])
+        if current_price <= 0:
+            return None
+
+        rsi = safe_float(latest.get(f"rsi_{self.rsi_period}", 50.0), 50.0)
+        bb_pct = safe_float(latest.get("bb_pct", 0.5), 0.5)
+        zscore = safe_float(latest.get(f"zscore_{self.zscore_period}", 0.0), 0.0)
+
         long_score = 0
         short_score = 0
         reasons = []
-        
-        # RSI oversold/overbought
+
         if rsi <= self.rsi_oversold:
             long_score += 1
             reasons.append(f"RSI oversold ({rsi:.1f})")
         elif rsi >= self.rsi_overbought:
             short_score += 1
             reasons.append(f"RSI overbought ({rsi:.1f})")
-        
-        # Bollinger Bands
-        if bb_pct <= 0.05:  # Near lower band
+
+        if bb_pct <= 0.05:
             long_score += 1
             reasons.append(f"BB lower band (pct={bb_pct:.2f})")
-        elif bb_pct >= 0.95:  # Near upper band
+        elif bb_pct >= 0.95:
             short_score += 1
             reasons.append(f"BB upper band (pct={bb_pct:.2f})")
-        
-        # Z-Score
+
         if zscore <= -self.zscore_threshold:
             long_score += 1
             reasons.append(f"Z-score low ({zscore:.2f})")
         elif zscore >= self.zscore_threshold:
             short_score += 1
             reasons.append(f"Z-score high ({zscore:.2f})")
-        
-        # Need at least 2 confirmations
-        if long_score >= 2:
+
+        if long_score >= 2 and long_score > short_score:
             direction = "long"
             confidence = min(0.9, 0.5 + long_score * 0.15)
             entry = current_price
-            stop = current_price * 0.95  # 5% stop
-            target = current_price * 1.08  # 8% target
-        elif short_score >= 2:
+            stop = current_price * 0.95
+            target = current_price * 1.08
+        elif short_score >= 2 and short_score > long_score:
             direction = "short"
             confidence = min(0.9, 0.5 + short_score * 0.15)
             entry = current_price
@@ -101,9 +101,9 @@ class MeanReversionStrategy(BaseStrategy):
             target = current_price * 0.92
         else:
             return None
-        
-        risk_reward = abs(target - entry) / abs(entry - stop)
-        
+
+        risk_reward = self._calculate_risk_reward(entry, stop, target)
+
         signal = Signal(
             symbol=symbol,
             strategy=self.name,
@@ -119,11 +119,9 @@ class MeanReversionStrategy(BaseStrategy):
                 "bb_pct": round(bb_pct, 3),
                 "zscore": round(zscore, 2),
                 "reasons": reasons,
-                "long_score": long_score,
-                "short_score": short_score
-            }
+                "long_score": int(long_score),
+                "short_score": int(short_score),
+            },
         )
-        
-        if self._validate_signal(signal):
-            return signal
-        return None
+
+        return signal if self._validate_signal(signal) else None
