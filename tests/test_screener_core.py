@@ -20,6 +20,7 @@ from src.backtest.metrics import (
 )
 from src.dashboard.generate import generate_dashboard
 from src.data.cache import safe_json_dumps, sanitize_for_json
+from src.history.tracker import LiveHistoryTracker, compute_paper_equity
 from src.strategies import (
     BreakoutStrategy,
     HighLevSniperStrategy,
@@ -410,6 +411,98 @@ class TestCoreFixes(unittest.TestCase):
         t100 = {t.leverage: t for t in m100.tiers}[100]
         self.assertTrue(t100.sl_before_liq)
         self.assertGreaterEqual(m100.suggested_leverage, 90)
+
+    def test_live_history_grading_and_10_dollar_compounding_equity(self):
+        cfg = make_test_config()
+        cfg["history"] = {
+            "enabled": True,
+            "local_path": "/tmp/test_hist.json",
+            "remote_url": "",
+            "max_records": 500,
+            "paper_start_balance_usd": 10.0,
+            "paper_margin_fraction": 0.20,
+        }
+        tracker = LiveHistoryTracker(cfg)
+        t0 = datetime(2027, 1, 1, 10, 0, tzinfo=timezone.utc)
+
+        # 1) Market LONG that hits TP -> WIN
+        sig_win = Signal(
+            symbol="ETHUSDT", strategy="scalp_50x", direction="long",
+            entry_price=100.0, stop_loss=99.2, take_profit=101.6,
+            confidence=0.82, risk_reward=2.0, timestamp=t0,
+            metadata={
+                "timeframe": "5m", "leverage_class": "scalp_50x", "entry_type": "market",
+                "futures": {"leverage": {"suggested": 50}, "margin": {"maintenance_pct": 0.5}, "fee_round_trip_pct": 0.09},
+            },
+        )
+        # 2) Duplicate ETHUSDT scalp_50x must be deduplicated while first is active
+        sig_dup = Signal(
+            symbol="ETHUSDT", strategy="scalp_50x", direction="long",
+            entry_price=100.1, stop_loss=99.3, take_profit=101.7,
+            confidence=0.70, risk_reward=2.0, timestamp=t0,
+            metadata={"timeframe": "5m", "leverage_class": "scalp_50x", "entry_type": "market", "futures": {"leverage": {"suggested": 50}}},
+        )
+        # 3) Market LONG that touches 0.9R (+0.9%) on bar 1 then retraces to entry on bar 2 -> BE
+        sig_be = Signal(
+            symbol="SOLUSDT", strategy="smart_ta_confluence", direction="long",
+            entry_price=100.0, stop_loss=99.0, take_profit=102.5,
+            confidence=0.80, risk_reward=2.5, timestamp=t0,
+            metadata={
+                "timeframe": "1h", "leverage_class": "swing_5x_15x", "entry_type": "market",
+                "futures": {"leverage": {"suggested": 10}, "margin": {"maintenance_pct": 0.5}, "fee_round_trip_pct": 0.09},
+            },
+        )
+        # 4) Limit LONG that never gets touched past 6h expiry -> EXPIRED
+        sig_exp = Signal(
+            symbol="BTCUSDT", strategy="ultra_100x", direction="long",
+            entry_price=99.0, stop_loss=98.65, take_profit=99.84,
+            confidence=0.85, risk_reward=2.4, timestamp=t0,
+            metadata={
+                "timeframe": "5m", "leverage_class": "ultra_100x", "entry_type": "limit",
+                "futures": {"leverage": {"suggested": 100}, "margin": {"maintenance_pct": 0.4}, "fee_round_trip_pct": 0.06},
+            },
+        )
+
+        records, added = tracker.record_new_signals([], [sig_win, sig_dup, sig_be, sig_exp], now=t0)
+        self.assertEqual(added, 3)  # duplicate skipped!
+
+        idx_5m = pd.date_range("2027-01-01 10:05", periods=4, freq="5min", tz="UTC")
+        df_eth = pd.DataFrame(
+            {"open": [100.0, 100.5, 101.0, 101.5], "high": [100.6, 101.8, 101.9, 102.0], "low": [99.8, 100.4, 100.9, 101.2], "close": [100.5, 101.6, 101.7, 101.8], "volume": [100]*4},
+            index=idx_5m,
+        )
+        idx_1h = pd.date_range("2027-01-01 11:00", periods=3, freq="1h", tz="UTC")
+        df_sol = pd.DataFrame(
+            # Bar 1 reaches 101.0 (>= 0.9R = 100.9) to arm BE; Bar 2 retraces to 99.8 hitting BE lock (100.15)
+            {"open": [100.0, 100.8, 100.0], "high": [101.0, 100.9, 100.2], "low": [99.6, 99.8, 99.9], "close": [100.8, 99.9, 100.0], "volume": [100]*3},
+            index=idx_1h,
+        )
+        df_btc = pd.DataFrame(
+            # Stays above 100.0 -> never touches limit 99.0
+            {"open": [100.2]*4, "high": [100.5]*4, "low": [100.0]*4, "close": [100.3]*4, "volume": [100]*4},
+            index=idx_5m,
+        )
+
+        # Grade at t0 + 7h so BTC 5m limit (6h expiry) expires cleanly
+        graded = tracker.grade_records(
+            records,
+            market_data_1h={"SOLUSDT": df_sol},
+            market_data_15m={},
+            market_data_5m={"ETHUSDT": df_eth, "BTCUSDT": df_btc},
+            now=datetime(2027, 1, 1, 17, 0, tzinfo=timezone.utc),
+        )
+        by_sym = {r["symbol"]: r for r in graded}
+        self.assertEqual(by_sym["ETHUSDT"]["status"], "WIN")
+        self.assertEqual(by_sym["SOLUSDT"]["status"], "BE")
+        self.assertEqual(by_sym["BTCUSDT"]["status"], "EXPIRED")
+
+        paper = compute_paper_equity(graded, start_balance=10.0, margin_fraction=0.20)
+        self.assertEqual(paper["wins"], 1)
+        self.assertEqual(paper["breakevens"], 1)
+        self.assertEqual(paper["expired_count"], 1)
+        self.assertGreater(paper["current_balance_usd"], 11.0)  # $2 * 50x * (1.6% - 0.09%) = +$1.51 -> ~$11.51+
+        self.assertEqual(paper["non_loss_rate_pct"], 100.0)
+        self.assertGreaterEqual(len(paper["equity_curve"]), 3)
 
 
 if __name__ == "__main__":

@@ -55,7 +55,15 @@ jobs:
 
       - name: Create directories
         run: |
-          mkdir -p logs data/cache docs
+          mkdir -p logs data/cache data/history docs
+
+      - name: Restore live signal history cache
+        uses: actions/cache@v4
+        with:
+          path: data/history
+          key: signal-history-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            signal-history-
 
       - name: Run Strategy Screener
         run: |
@@ -77,12 +85,15 @@ jobs:
 
           s = json.loads(pathlib.Path("docs/summary.json").read_text(encoding="utf-8"))
           sig = json.loads(pathlib.Path("docs/signals.json").read_text(encoding="utf-8"))
+          hist = json.loads(pathlib.Path("docs/history.json").read_text(encoding="utf-8")) if pathlib.Path("docs/history.json").exists() else {}
+          hs = hist.get("summary", {})
           reg = s.get("market_regime", {})
           lines = [
               "## Strategy Screener Run Summary",
               f"- **Market Regime:** `{reg.get('regime', 'N/A')}` (BTC ${reg.get('btc_price', 0):,.2f}, 24h {reg.get('btc_24h_pct', 0):+.2f}%)",
               f"- **Symbols Scanned:** {s.get('discovered_symbols', 0)} | **Live Perp Feeds:** {s.get('live_futures_pairs', 0)}",
               f"- **Active Signals:** {s.get('total_signals', 0)} | **Backtests:** {s.get('total_backtests', 0)}",
+              f"- **Live Forward History ($10 Paper):** Balance `${hs.get('current_balance_usd', 10.0):.2f}` ({hs.get('total_return_pct', 0.0):+.2f}%) | Closed: {hs.get('total_closed', 0)} (W:{hs.get('wins', 0)} BE:{hs.get('breakevens', 0)} L:{hs.get('losses', 0)}) | Open: {hs.get('open_count', 0)} | Pending Limit: {hs.get('pending_count', 0)}",
               "",
               "### Top Signals",
               "| Symbol | Strategy | Side | Entry | R:R | Conf |",

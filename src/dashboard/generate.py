@@ -18,6 +18,7 @@ def generate_dashboard(
     market_regime: Optional[Dict] = None,
     discovered_count: int = 0,
     live_futures_count: int = 0,
+    history_data: Optional[Dict] = None,
 ):
     """Generate static interactive HTML dashboard and RFC-valid JSON API files."""
     output_path = Path(output_dir)
@@ -161,6 +162,7 @@ def generate_dashboard(
         "signals": signals_data,
         "backtests": backtests_data,
         "strategy_summary": strategy_summary,
+        "history": sanitize_for_json(history_data or {"summary": {}, "records": []}),
     }
 
     html_doc = generate_html(payload)
@@ -532,6 +534,34 @@ def generate_html(payload: Dict) -> str:
     }}
     .sheet-foot a:hover {{ color: var(--ink); text-decoration: underline; }}
 
+    /* History Summary Strip & Ledger */
+    .stat-strip {{
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+      border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
+      margin-bottom: 22px;
+    }}
+    .stat-cell {{
+      padding: 12px 14px 12px 0;
+      border-right: 1px solid var(--line);
+      padding-left: 14px;
+    }}
+    .stat-cell:first-child {{ padding-left: 0; }}
+    .stat-cell:last-child {{ border-right: none; }}
+    .stat-k {{ font-size: 0.78rem; color: var(--ink-2); }}
+    .stat-v {{ font-size: 1.2rem; font-weight: 600; margin-top: 2px; letter-spacing: -0.02em; }}
+    .stat-s {{ font-size: 0.76rem; color: var(--ink-3); margin-top: 2px; }}
+
+    .hist-controls {{
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+      margin-bottom: 12px;
+    }}
+    .hist-mobile-list {{ display: none; }}
+    .eq-empty {{
+      height: 120px; display: flex; align-items: center; justify-content: center;
+      text-align: center; padding: 16px; color: var(--ink-2); font-size: 0.85rem;
+      background: var(--bg-subtle); border: 1px solid var(--line); margin-top: 8px;
+    }}
+
     .empty-state {{ padding: 48px 20px; text-align: center; color: var(--ink-2); font-size: 0.9rem; }}
 
     .toast {{
@@ -677,6 +707,13 @@ def generate_html(payload: Dict) -> str:
 
       /* Backtests & Polymarket sticky first column on mobile */
       .page-sheet {{ padding: 16px 14px 44px; }}
+      .stat-strip {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+      .stat-cell {{ padding: 10px 10px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }}
+      .stat-cell:nth-child(even) {{ border-right: none; }}
+      .stat-cell:nth-child(odd) {{ padding-left: 0; }}
+      .stat-cell:nth-last-child(-n+2) {{ border-bottom: none; }}
+      #histTableWrap {{ display: none; }}
+      .hist-mobile-list {{ display: block; border-top: 1px solid var(--line); }}
       .sheet-table-wrap {{ -webkit-overflow-scrolling: touch; }}
       table.sheet-table th:first-child,
       table.sheet-table td:first-child {{
@@ -691,6 +728,8 @@ def generate_html(payload: Dict) -> str:
     }}
 
     @media (max-width: 480px) {{
+      .nav-tab {{ font-size: 0.8rem; gap: 3px; }}
+      .nav-count {{ font-size: 0.72rem; }}
       .ledger-2col {{ grid-template-columns: 1fr; }}
       .det-head {{ flex-direction: column; gap: 10px; }}
       .det-actions {{ width: 100%; }}
@@ -707,6 +746,9 @@ def generate_html(payload: Dict) -> str:
       <nav class="nav-tabs" role="tablist">
         <button class="nav-tab active" role="tab" aria-selected="true" data-view="signals" type="button">
           Setups <span class="nav-count tnum" id="navCountSignals">0</span>
+        </button>
+        <button class="nav-tab" role="tab" aria-selected="false" data-view="history" type="button">
+          History <span class="nav-count tnum" id="navCountHist">0</span>
         </button>
         <button class="nav-tab" role="tab" aria-selected="false" data-view="backtest" type="button">
           Backtests <span class="nav-count tnum" id="navCountBt">0</span>
@@ -751,7 +793,7 @@ def generate_html(payload: Dict) -> str:
             <button type="button" data-m="10">$10</button>
             <button type="button" data-m="50">$50</button>
           </div>
-          <input class="num-input tnum" id="marginInput" type="number" min="1" max="1000000" step="0.5" value="5" aria-label="Margin in USD" />
+          <input class="num-input tnum" id="marginInput" type="number" inputmode="decimal" min="1" max="1000000" step="0.5" value="5" aria-label="Margin in USD" />
         </div>
 
         <div class="sz-group">
@@ -889,8 +931,69 @@ def generate_html(payload: Dict) -> str:
 
       <div class="sheet-foot">
         <a href="signals.json" target="_blank" rel="noopener">signals.json</a>
+        <a href="history.json" target="_blank" rel="noopener">history.json</a>
         <a href="performance.json" target="_blank" rel="noopener">performance.json</a>
         <a href="summary.json" target="_blank" rel="noopener">summary.json</a>
+        <a href="{repo_url}" target="_blank" rel="noopener">Repository</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- VIEW 2B: LIVE SIGNAL HISTORY & $10 PAPER EQUITY -->
+  <section class="view" id="view-history">
+    <div class="page-sheet">
+      <h1 class="sheet-title">Live signal history</h1>
+      <p class="sheet-sub">Forward-test journal graded automatically against real Binance candles with 0.9R breakeven lock. Paper equity starts at $10 using 20% compounding margin ($2 initial) at each setup's native leverage.</p>
+
+      <div class="stat-strip tnum" id="histSummaryStrip"></div>
+
+      <div class="chart-wrap" style="margin-bottom:24px">
+        <div class="sec-head"><span>$10 micro paper equity curve</span><span id="eqCurveMeta">20% compounding margin per trade</span></div>
+        <div class="chart-box" id="eqChartBox"><canvas id="equityChart"></canvas></div>
+        <div class="eq-empty" id="eqEmptyNote" style="display:none">Live tracking is active. Signals logged in this scan are being monitored and the equity curve will plot as soon as trades close at TP, 0.9R BE, or SL.</div>
+      </div>
+
+      <div class="hist-controls">
+        <div class="seg-inline" id="histStatusSeg">
+          <button type="button" class="active" data-hs="all">All</button>
+          <button type="button" data-hs="active">Open / Pending</button>
+          <button type="button" data-hs="closed">Closed</button>
+          <button type="button" data-hs="WIN">Win</button>
+          <button type="button" data-hs="BE">BE</button>
+          <button type="button" data-hs="LOSS">Loss</button>
+          <button type="button" data-hs="EXPIRED">Expired</button>
+        </div>
+        <select class="ctrl-select" id="histClassFilter" aria-label="Filter history leverage class">
+          <option value="all">All leverage classes</option>
+          <option value="swing_5x_15x">5x–15x Swing (1h)</option>
+          <option value="sniper_20x_35x">20x–35x Sniper (15m)</option>
+          <option value="scalp_50x">50x Scalp (5m)</option>
+          <option value="ultra_100x">100x Limit (5m)</option>
+        </select>
+      </div>
+
+      <div class="sheet-table-wrap" id="histTableWrap">
+        <table class="sheet-table">
+          <thead>
+            <tr>
+              <th>Pair</th>
+              <th>Setup</th>
+              <th class="num">Entry</th>
+              <th class="num">Exit / Now</th>
+              <th>Outcome</th>
+              <th class="num">Net PnL ($)</th>
+              <th class="num">ROE</th>
+              <th class="num">Time (UTC)</th>
+            </tr>
+          </thead>
+          <tbody id="histTbody"></tbody>
+        </table>
+      </div>
+      <div class="hist-mobile-list" id="histMobileList"></div>
+
+      <div class="sheet-foot">
+        <a href="history.json" target="_blank" rel="noopener">history.json</a>
+        <a href="signals.json" target="_blank" rel="noopener">signals.json</a>
         <a href="{repo_url}" target="_blank" rel="noopener">Repository</a>
       </div>
     </div>
@@ -927,10 +1030,14 @@ def generate_html(payload: Dict) -> str:
     const DATA = JSON.parse(document.getElementById("dashboard-data").textContent);
     const cryptoSignals = (DATA.signals || []).filter(s => s.strategy !== "polymarket_arb");
     const pmSignals = (DATA.signals || []).filter(s => s.strategy === "polymarket_arb");
+    const histData = DATA.history || {{ summary: {{}}, records: [] }};
+    const histRecords = histData.records || [];
 
     const state = {{
       view: "signals",
       levClass: "all",
+      histStatus: "all",
+      histClass: "all",
       search: "",
       direction: "all",
       strategy: "all",
@@ -946,6 +1053,7 @@ def generate_html(payload: Dict) -> str:
 
     let visibleSignals = [];
     let chartInstances = [];
+    let equityChartInstance = null;
 
     const CLASS_META = {{
       swing_5x_15x: {{ label: "5x–15x Swing (1h)", shortLabel: "5x–15x", maxNative: 20 }},
@@ -1052,6 +1160,7 @@ def generate_html(payload: Dict) -> str:
       document.getElementById("scanTimestamp").textContent = ts.toISOString().slice(11, 16) + " UTC";
 
       document.getElementById("navCountSignals").textContent = cryptoSignals.length;
+      document.getElementById("navCountHist").textContent = histRecords.length;
       document.getElementById("navCountBt").textContent = Object.keys(DATA.strategy_summary || {{}}).length;
       document.getElementById("navCountPm").textContent = pmSignals.length;
 
@@ -1563,6 +1672,209 @@ def generate_html(payload: Dict) -> str:
         : `<tr><td colspan="8" class="empty-state">No leveraged backtest data yet.</td></tr>`;
     }}
 
+    function renderHistory() {{
+      const s = histData.summary || {{}};
+      const startBal = Number(s.start_balance_usd ?? 10);
+      const curBal = Number(s.current_balance_usd ?? startBal);
+      const retPct = Number(s.total_return_pct ?? 0);
+      const closed = Number(s.total_closed ?? 0);
+      const wins = Number(s.wins ?? 0);
+      const bes = Number(s.breakevens ?? 0);
+      const losses = Number(s.losses ?? 0) + Number(s.liquidations ?? 0);
+      const openN = Number(s.open_count ?? 0);
+      const pendN = Number(s.pending_count ?? 0);
+      const wr = Number(s.win_rate_pct ?? 0);
+      const nonLoss = Number(s.non_loss_rate_pct ?? 0);
+      const maxDd = Number(s.max_drawdown_pct ?? 0);
+
+      document.getElementById("histSummaryStrip").innerHTML = `
+        <div class="stat-cell">
+          <div class="stat-k">Paper balance ($10 start)</div>
+          <div class="stat-v ${{curBal >= startBal ? "pos" : "neg"}}">$${{curBal.toFixed(2)}}</div>
+          <div class="stat-s">${{retPct >= 0 ? "+" : ""}}${{retPct.toFixed(1)}}% net (20% compounding)</div>
+        </div>
+        <div class="stat-cell">
+          <div class="stat-k">Forward win rate</div>
+          <div class="stat-v">${{closed ? wr.toFixed(1) + "%" : "—"}}</div>
+          <div class="stat-s">${{closed ? nonLoss.toFixed(1) + "% non-loss (Win+BE)" : "Waiting for first close"}}</div>
+        </div>
+        <div class="stat-cell">
+          <div class="stat-k">Graded outcomes</div>
+          <div class="stat-v">${{wins}}W / ${{bes}}BE / ${{losses}}L</div>
+          <div class="stat-s">${{openN}} open, ${{pendN}} pending limit</div>
+        </div>
+        <div class="stat-cell">
+          <div class="stat-k">Max drawdown</div>
+          <div class="stat-v ${{maxDd > 0 ? "neg" : ""}}">-${{maxDd.toFixed(1)}}%</div>
+          <div class="stat-s">${{histRecords.length}} total logged</div>
+        </div>
+      `;
+
+      const filtered = histRecords.filter(r => {{
+        if (state.histClass !== "all" && r.leverage_class !== state.histClass) return false;
+        const st = r.status || "OPEN";
+        if (state.histStatus === "active" && !["OPEN", "PENDING_LIMIT"].includes(st)) return false;
+        if (state.histStatus === "closed" && !["WIN", "BE", "LOSS", "LIQ"].includes(st)) return false;
+        if (state.histStatus === "LOSS" && !["LOSS", "LIQ"].includes(st)) return false;
+        if (["WIN", "BE", "EXPIRED"].includes(state.histStatus) && st !== state.histStatus) return false;
+        return true;
+      }});
+
+      const fmtStatus = st => {{
+        if (st === "WIN") return `<span class="pos" style="font-weight:600">WIN</span>`;
+        if (st === "BE") return `<span class="warn" style="font-weight:600">BE</span>`;
+        if (st === "LOSS") return `<span class="neg" style="font-weight:600">LOSS</span>`;
+        if (st === "LIQ") return `<span class="neg" style="font-weight:600">LIQ</span>`;
+        if (st === "OPEN") return `<span style="font-weight:600">OPEN</span>`;
+        if (st === "PENDING_LIMIT") return `<span class="muted">PENDING</span>`;
+        return `<span class="faint">EXPIRED</span>`;
+      }};
+
+      const fmtShortTime = iso => iso ? String(iso).slice(5, 16).replace("T", " ") : "—";
+
+      const tbody = document.getElementById("histTbody");
+      const mList = document.getElementById("histMobileList");
+      if (!filtered.length) {{
+        tbody.innerHTML = `<tr><td colspan="8" class="empty-state">No history entries match this filter yet.</td></tr>`;
+        if (mList) mList.innerHTML = `<div class="empty-state">No history entries match this filter yet.</div>`;
+        return;
+      }}
+
+      tbody.innerHTML = filtered.map(r => {{
+        const base = String(r.symbol || "").replace(/(USDT|USDC)$/, "");
+        const isLong = r.direction === "long";
+        const isClosed = ["WIN", "BE", "LOSS", "LIQ"].includes(r.status);
+        const exitOrNow = isClosed ? r.exit_price : r.last_price;
+        const roe = isClosed ? Number(r.realized_lev_roe_pct || 0) : Number(r.unrealized_lev_roe_pct || 0);
+        const pnlUsd = isClosed ? Number(r.paper_pnl_usd || 0) : null;
+        const pnlCell = pnlUsd !== null
+          ? `<span class="${{pnlUsd >= 0 ? "pos" : "neg"}}" style="font-weight:500">${{pnlUsd >= 0 ? "+" : ""}}$${{pnlUsd.toFixed(2)}}</span>`
+          : r.status === "OPEN"
+          ? `<span class="faint">live</span>`
+          : `<span class="faint">—</span>`;
+        const roeCell = r.status === "PENDING_LIMIT" || r.status === "EXPIRED"
+          ? `<span class="faint">—</span>`
+          : `<span class="${{roe >= 0 ? "pos" : "neg"}}">${{roe >= 0 ? "+" : ""}}${{roe.toFixed(1)}}%</span>`;
+
+        return `
+          <tr class="tnum">
+            <td style="font-weight:600">${{esc(base)}}</td>
+            <td>
+              <span class="${{isLong ? "pos" : "neg"}}" style="font-weight:600">${{isLong ? "Long" : "Short"}}</span>
+              <span class="muted" style="margin-left:6px">${{esc(fmtStrat(r.strategy))}}</span>
+              <span class="faint" style="margin-left:5px">${{r.native_leverage}}x ${{esc(r.timeframe)}}</span>
+              ${{r.entry_type === "limit" ? `<span class="tag-outline">Limit</span>` : ""}}
+            </td>
+            <td class="num">${{fmtPrice(r.entry_price)}}</td>
+            <td class="num">${{exitOrNow ? fmtPrice(exitOrNow) : "—"}}</td>
+            <td>${{fmtStatus(r.status)}} ${{r.be_armed && r.status === "OPEN" ? `<span class="tag-outline">BE locked</span>` : ""}}</td>
+            <td class="num">${{pnlCell}}</td>
+            <td class="num">${{roeCell}}</td>
+            <td class="num faint">${{fmtShortTime(r.closed_at || r.created_at)}}</td>
+          </tr>
+        `;
+      }}).join("");
+
+      if (mList) {{
+        mList.innerHTML = filtered.map(r => {{
+          const base = String(r.symbol || "").replace(/(USDT|USDC)$/, "");
+          const isLong = r.direction === "long";
+          const isClosed = ["WIN", "BE", "LOSS", "LIQ"].includes(r.status);
+          const exitOrNow = isClosed ? r.exit_price : r.last_price;
+          const roe = isClosed ? Number(r.realized_lev_roe_pct || 0) : Number(r.unrealized_lev_roe_pct || 0);
+          const pnlUsd = isClosed ? Number(r.paper_pnl_usd || 0) : null;
+          return `
+            <div class="m-row" style="cursor:default">
+              <div class="m-row-l">
+                <div class="m-row-top">
+                  <span class="m-sym">${{esc(base)}}</span>
+                  <span class="m-dir ${{isLong ? "pos" : "neg"}}">${{isLong ? "Long" : "Short"}}</span>
+                  <span class="m-tf">${{r.native_leverage}}x ${{esc(r.timeframe)}}</span>
+                  ${{r.entry_type === "limit" ? `<span class="tag-outline">Limit</span>` : ""}}
+                </div>
+                <div class="m-sub tnum">
+                  <span>${{esc(fmtStrat(r.strategy))}}</span>
+                  <span>In ${{fmtPrice(r.entry_price)}}</span>
+                  ${{exitOrNow ? `<span>${{isClosed ? "Out" : "Now"}} ${{fmtPrice(exitOrNow)}}</span>` : ""}}
+                </div>
+              </div>
+              <div class="m-row-r tnum">
+                <div style="font-size:.86rem">${{fmtStatus(r.status)}}</div>
+                <div class="${{pnlUsd !== null ? (pnlUsd >= 0 ? "pos" : "neg") : (roe >= 0 ? "pos" : "neg")}}" style="font-size:.84rem;font-weight:500;margin-top:2px">
+                  ${{pnlUsd !== null ? `${{pnlUsd >= 0 ? "+" : ""}}$${{pnlUsd.toFixed(2)}}` : (r.status === "OPEN" ? `${{roe >= 0 ? "+" : ""}}${{roe.toFixed(1)}}%` : "—")}}
+                </div>
+                <div class="faint" style="font-size:.73rem;margin-top:1px">${{fmtShortTime(r.closed_at || r.created_at)}}</div>
+              </div>
+            </div>
+          `;
+        }}).join("");
+      }}
+    }}
+
+    function initHistoryChart(force) {{
+      const curve = (histData.summary && histData.summary.equity_curve) || [];
+      const box = document.getElementById("eqChartBox");
+      const empty = document.getElementById("eqEmptyNote");
+      if (curve.length < 2) {{
+        box.style.display = "none";
+        empty.style.display = "flex";
+        return;
+      }}
+      box.style.display = "block";
+      empty.style.display = "none";
+      if ((equityChartInstance && !force) || typeof Chart === "undefined") return;
+      if (equityChartInstance) {{
+        equityChartInstance.destroy();
+        equityChartInstance = null;
+      }}
+
+      const cs = getComputedStyle(document.documentElement);
+      const ink = cs.getPropertyValue("--ink").trim() || "#14171a";
+      const ink2 = cs.getPropertyValue("--ink-2").trim() || "#536471";
+      const line = cs.getPropertyValue("--line").trim() || "#e4e6eb";
+      const pos = cs.getPropertyValue("--pos").trim() || "#137333";
+      const neg = cs.getPropertyValue("--neg").trim() || "#c5221f";
+      const startBal = Number(histData.summary?.start_balance_usd ?? 10);
+      const endBal = Number(curve[curve.length - 1]?.balance ?? startBal);
+      const stroke = endBal >= startBal ? pos : neg;
+
+      equityChartInstance = new Chart(document.getElementById("equityChart"), {{
+        type: "line",
+        data: {{
+          labels: curve.map((p, i) => i === 0 ? "Start" : `${{p.symbol.replace(/(USDT|USDC)$/, "")}} (${{p.status}})`),
+          datasets: [
+            {{
+              label: "Paper balance ($)",
+              data: curve.map(p => Number(p.balance)),
+              borderColor: stroke,
+              backgroundColor: "transparent",
+              borderWidth: 2,
+              pointRadius: 3,
+              pointBackgroundColor: stroke,
+              tension: 0.15
+            }},
+            {{
+              label: "$10 baseline",
+              data: curve.map(() => startBal),
+              borderColor: ink2,
+              borderDash: [4, 4],
+              borderWidth: 1,
+              pointRadius: 0
+            }}
+          ]
+        }},
+        options: {{
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {{ legend: {{ display: true, labels: {{ color: ink2, boxWidth: 14 }} }} }},
+          scales: {{
+            x: {{ ticks: {{ color: ink2, maxTicksLimit: 8 }}, grid: {{ display: false }} }},
+            y: {{ ticks: {{ color: ink2, callback: v => "$" + Number(v).toFixed(2) }}, grid: {{ color: line }} }}
+          }}
+        }}
+      }});
+    }}
+
     function renderPolymarket() {{
       const tbody = document.getElementById("pmTbody");
       if (!pmSignals.length) {{
@@ -1644,6 +1956,7 @@ def generate_html(payload: Dict) -> str:
         }});
         document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === "view-" + target));
         if (target === "backtest") initCharts(false);
+        if (target === "history") initHistoryChart(false);
       }});
     }});
 
@@ -1652,6 +1965,7 @@ def generate_html(payload: Dict) -> str:
       document.getElementById("themeToggle").textContent = theme === "dark" ? "Light" : "Dark";
       localStorage.setItem("screener-theme", theme);
       if (chartInstances.length) initCharts(true);
+      if (equityChartInstance) initHistoryChart(true);
     }}
     const savedTheme = localStorage.getItem("screener-theme");
     applyTheme(savedTheme === "dark" ? "dark" : "light");
@@ -1770,10 +2084,23 @@ def generate_html(payload: Dict) -> str:
       }}
     }});
 
+    document.querySelectorAll("#histStatusSeg button").forEach(b => {{
+      b.addEventListener("click", () => {{
+        state.histStatus = b.dataset.hs;
+        document.querySelectorAll("#histStatusSeg button").forEach(x => x.classList.toggle("active", x === b));
+        renderHistory();
+      }});
+    }});
+    document.getElementById("histClassFilter").addEventListener("change", e => {{
+      state.histClass = e.target.value;
+      renderHistory();
+    }});
+
     renderTopChrome();
     syncSizingBar();
     populateStrategySelect();
     renderList();
+    renderHistory();
     renderBacktests();
     renderPolymarket();
 

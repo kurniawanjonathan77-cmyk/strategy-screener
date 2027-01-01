@@ -18,6 +18,7 @@ from src.data.cache import JSONCache
 from src.data.coingecko import CoinGeckoClient
 from src.data.futures_data import LiveFuturesClient
 from src.data.polymarket import PolymarketClient
+from src.history.tracker import ACTIVE_STATUSES, LiveHistoryTracker
 from src.strategies import (
     BreakoutStrategy,
     HighLevSniperStrategy,
@@ -49,6 +50,7 @@ class StrategyScreener:
         self.polymarket = PolymarketClient(self.config)
         self.live_futures = LiveFuturesClient(self.config)
         self.notifier = AlertNotifier(self.config)
+        self.history_tracker = LiveHistoryTracker(self.config)
         self.json_cache = JSONCache("docs")
 
         # Strategies (1h swing/intraday + 15m high-lev sniper)
@@ -140,6 +142,42 @@ class StrategyScreener:
         logger.info("Generating signals across all leverage classes...")
         await self._generate_signals(market_data_1h, market_data_15m, market_data_5m, pm_markets)
 
+        # 5b. Load, grade, and update Live Signal History + $10 Compounding Paper Equity
+        history_data = None
+        if self.history_tracker.enabled:
+            logger.info("Updating live signal history & $10 compounding paper equity...")
+            records = await self.history_tracker.load_existing()
+
+            # Fetch recent klines for any active history symbol missing from current discovery
+            missing_1h = sorted(
+                {
+                    r["symbol"]
+                    for r in records
+                    if r.get("status") in ACTIVE_STATUSES
+                    and r.get("symbol")
+                    and r["symbol"] not in market_data_1h
+                }
+            )
+            if missing_1h:
+                logger.info(f"Fetching klines for {len(missing_1h)} active history symbols outside discovery...")
+                extra = await self.binance.get_multiple_market_data(missing_1h[:30], interval="1h", days=15)
+                for sym, data in extra.items():
+                    if not data.ohlcv.empty:
+                        market_data_1h[sym] = data.ohlcv
+
+            records = self.history_tracker.grade_records(
+                records, market_data_1h, market_data_15m, market_data_5m
+            )
+            records, added_count = self.history_tracker.record_new_signals(records, self.all_signals)
+            history_data = self.history_tracker.build_and_save(records, output_dir="docs")
+            hs = history_data.get("summary", {})
+            logger.info(
+                f"Live history updated: +{added_count} new | total={hs.get('total_recorded', 0)} | "
+                f"closed={hs.get('total_closed', 0)} (W:{hs.get('wins', 0)} BE:{hs.get('breakevens', 0)} "
+                f"L:{hs.get('losses', 0)} LIQ:{hs.get('liquidations', 0)}) | "
+                f"paper=${hs.get('current_balance_usd', 10.0):.2f} ({hs.get('total_return_pct', 0.0):+.1f}%)"
+            )
+
         # 6. Generate interactive dashboard + JSON APIs
         logger.info("Generating dashboard...")
         generate_dashboard(
@@ -150,6 +188,7 @@ class StrategyScreener:
             market_regime=self.market_regime,
             discovered_count=len(self.discovered_symbols),
             live_futures_count=len(self.live_futures.snapshots),
+            history_data=history_data,
         )
 
         # 7. Save summary JSON
