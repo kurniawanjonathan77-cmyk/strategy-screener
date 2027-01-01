@@ -390,6 +390,40 @@ def generate_html(payload: Dict) -> str:
       background: var(--surface); border: 1px solid var(--border);
       font-size: 0.8rem; box-shadow: var(--shadow-sm);
     }}
+
+    /* Leverage-Native Class Switcher */
+    .lev-class-strip {{
+      display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px;
+      margin-bottom: 14px;
+    }}
+    .lev-tab {{
+      text-align: left; padding: 10px 12px; border-radius: var(--radius-md);
+      background: var(--surface); border: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 3px;
+      transition: border-color 0.14s, background 0.14s, box-shadow 0.14s;
+    }}
+    .lev-tab:hover {{ border-color: var(--border-strong); background: var(--surface-hover); }}
+    .lev-tab.active {{
+      border-color: var(--brand); background: var(--brand-soft);
+      box-shadow: 0 0 0 1px var(--brand);
+    }}
+    .lev-tab.active.danger-tab {{
+      border-color: var(--short); background: var(--short-soft);
+      box-shadow: 0 0 0 1px var(--short);
+    }}
+    .lev-tab-top {{ display: flex; justify-content: space-between; align-items: center; gap: 6px; }}
+    .lev-tab-name {{ font-family: var(--font-display); font-size: 0.84rem; font-weight: 700; color: var(--ink); }}
+    .lev-tab.active .lev-tab-name {{ color: var(--brand); }}
+    .lev-tab.active.danger-tab .lev-tab-name {{ color: var(--short); }}
+    .lev-tab-cnt {{
+      font-family: var(--font-mono); font-size: 0.71rem; font-weight: 600;
+      padding: 1px 6px; border-radius: 99px;
+      background: var(--bg); color: var(--ink-2); border: 1px solid var(--border);
+    }}
+    .lev-tab-sub {{ font-size: 0.71rem; color: var(--ink-3); font-family: var(--font-mono); }}
+    @media (max-width: 900px) {{
+      .lev-class-strip {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+    }}
     .pulse-dot {{ width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }}
     .pulse-dot.bull {{ background: var(--long); }}
     .pulse-dot.bear {{ background: var(--short); }}
@@ -823,6 +857,29 @@ def generate_html(payload: Dict) -> str:
           </div>
         </div>
 
+        <div class="lev-class-strip" id="levClassStrip" role="tablist" aria-label="Leverage analysis classes">
+          <button class="lev-tab active" data-cls="all" type="button">
+            <div class="lev-tab-top"><span class="lev-tab-name">All Classes</span><span class="lev-tab-cnt" id="cntClsAll">0</span></div>
+            <div class="lev-tab-sub">1h + 15m + 5m</div>
+          </button>
+          <button class="lev-tab" data-cls="swing_5x_15x" type="button">
+            <div class="lev-tab-top"><span class="lev-tab-name">5x–15x Swing</span><span class="lev-tab-cnt" id="cntClsSwing">0</span></div>
+            <div class="lev-tab-sub">1h · SL 1.5–3.5%</div>
+          </button>
+          <button class="lev-tab" data-cls="sniper_20x_35x" type="button">
+            <div class="lev-tab-top"><span class="lev-tab-name">20x–35x Sniper</span><span class="lev-tab-cnt" id="cntClsSniper">0</span></div>
+            <div class="lev-tab-sub">15m · SL 0.7–1.8%</div>
+          </button>
+          <button class="lev-tab" data-cls="scalp_50x" type="button">
+            <div class="lev-tab-top"><span class="lev-tab-name">50x Scalp</span><span class="lev-tab-cnt" id="cntCls50">0</span></div>
+            <div class="lev-tab-sub">5m · SL 0.50–0.95%</div>
+          </button>
+          <button class="lev-tab danger-tab" data-cls="ultra_100x" type="button">
+            <div class="lev-tab-top"><span class="lev-tab-name">100x Limit Zone</span><span class="lev-tab-cnt" id="cntCls100">0</span></div>
+            <div class="lev-tab-sub">5m Limit · SL 0.25–0.38%</div>
+          </button>
+        </div>
+
         <div class="filter-panel">
           <div class="filter-row">
             <div class="search-wrap">
@@ -931,7 +988,8 @@ def generate_html(payload: Dict) -> str:
                   <th class="num">10x Ret / Liqs</th>
                   <th class="num">20x Ret / Liqs</th>
                   <th class="num">50x Ret / Liqs</th>
-                  <th class="num">50x Survival</th>
+                  <th class="num">100x Ret / Liqs</th>
+                  <th class="num">50x / 100x Surv</th>
                 </tr>
               </thead>
               <tbody id="levBtTbody"></tbody>
@@ -999,6 +1057,7 @@ def generate_html(payload: Dict) -> str:
 
     const state = {{
       view: "signals",
+      levClass: "all",
       search: "",
       direction: "all",
       strategy: "all",
@@ -1010,8 +1069,24 @@ def generate_html(payload: Dict) -> str:
       confOnly: false,
       mtfOnly: false,
       simMargin: 5,
-      simLev: 0, // 0 = Auto Safe (<=30% margin risk)
+      simLev: 0, // 0 = Auto Safe (native per leverage class)
       openKey: null
+    }};
+
+    function getLevClass(s) {{
+      const c = s.metadata?.leverage_class || s.metadata?.futures?.leverage_class;
+      if (c) return c;
+      if (s.strategy === "ultra_100x") return "ultra_100x";
+      if (s.strategy === "scalp_50x") return "scalp_50x";
+      if (s.strategy === "high_lev_sniper") return "sniper_20x_35x";
+      return "swing_5x_15x";
+    }}
+
+    const CLASS_META = {{
+      swing_5x_15x: {{ label: "5x–15x Swing (1h)", maxNative: 20, defaultSim: 0 }},
+      sniper_20x_35x: {{ label: "20x–35x Sniper (15m)", maxNative: 35, defaultSim: 25 }},
+      scalp_50x: {{ label: "50x Scalp (5m)", maxNative: 50, defaultSim: 50 }},
+      ultra_100x: {{ label: "100x Limit (5m)", maxNative: 100, defaultSim: 100 }}
     }};
 
     let visibleSignals = [];
@@ -1072,7 +1147,8 @@ def generate_html(payload: Dict) -> str:
 
       const notional = marginUsd * lev;
       const minNotional = Number(fut.min_notional_usd || (s.symbol === "BTCUSDT" ? 100 : s.symbol === "ETHUSDT" ? 20 : (s.symbol === "SOLUSDT" || s.symbol === "BNBUSDT") ? 10 : 5));
-      const feeUsd = notional * 0.0009;
+      const feeRt = Number(fut.fee_round_trip_pct || 0.09) / 100.0;
+      const feeUsd = notional * feeRt;
       const grossTpUsd = notional * tpDist;
       const grossSlUsd = slBeforeLiq ? Math.min(marginUsd, notional * slDist) : marginUsd;
       const netTpUsd = grossTpUsd - feeUsd;
@@ -1081,11 +1157,16 @@ def generate_html(payload: Dict) -> str:
       const slRiskPct = marginUsd > 0 ? (Math.abs(netSlUsd) / marginUsd) * 100 : 100;
       const meetsMinOrder = notional >= minNotional;
 
+      const levClass = getLevClass(s);
+      const clsInfo = CLASS_META[levClass] || CLASS_META.swing_5x_15x;
+      const isMismatch = overrideLev > 0 && (overrideLev > clsInfo.maxNative || !slBeforeLiq);
+
       return {{
         lev, suggested, maxSafe, liqPrice, bufPct, slBeforeLiq, status,
-        notional, minNotional, meetsMinOrder, feeUsd,
+        notional, minNotional, meetsMinOrder, feeUsd, feeRtPct: feeRt * 100,
         netTpUsd, netSlUsd, tpRoiPct, slRiskPct,
-        slDistPct: slDist * 100, tpDistPct: tpDist * 100
+        slDistPct: slDist * 100, tpDistPct: tpDist * 100,
+        levClass, clsLabel: clsInfo.label, isMismatch
       }};
     }}
 
@@ -1102,6 +1183,12 @@ def generate_html(payload: Dict) -> str:
       document.getElementById("navCountSignals").textContent = cryptoSignals.length;
       document.getElementById("navCountBt").textContent = Object.keys(DATA.strategy_summary || {{}}).length;
       document.getElementById("navCountPm").textContent = pmSignals.length;
+
+      document.getElementById("cntClsAll").textContent = cryptoSignals.length;
+      document.getElementById("cntClsSwing").textContent = cryptoSignals.filter(s => getLevClass(s) === "swing_5x_15x").length;
+      document.getElementById("cntClsSniper").textContent = cryptoSignals.filter(s => getLevClass(s) === "sniper_20x_35x").length;
+      document.getElementById("cntCls50").textContent = cryptoSignals.filter(s => getLevClass(s) === "scalp_50x").length;
+      document.getElementById("cntCls100").textContent = cryptoSignals.filter(s => getLevClass(s) === "ultra_100x").length;
 
       const ts = DATA.timestamp ? new Date(DATA.timestamp) : new Date();
       const updated = ts.toISOString().replace("T", " ").slice(0, 16) + " UTC";
@@ -1140,10 +1227,11 @@ def generate_html(payload: Dict) -> str:
     function renderCards() {{
       const q = state.search.trim().toLowerCase();
       let list = cryptoSignals.filter(s => {{
+        if (state.levClass !== "all" && getLevClass(s) !== state.levClass) return false;
         if (state.direction !== "all" && s.direction !== state.direction) return false;
         if (state.strategy !== "all" && s.strategy !== state.strategy) return false;
         if (state.microOnly && !s.metadata?.futures?.micro_plan?.eligible_under_10) return false;
-        if (state.sniperOnly && s.strategy !== "high_lev_sniper") return false;
+        if (state.sniperOnly && !["high_lev_sniper", "scalp_50x", "ultra_100x"].includes(s.strategy)) return false;
         if (state.posBtOnly && !s.metadata?.positive_backtest) return false;
         if (state.confOnly && ((s.metadata?.confluence?.count) || 1) < 2) return false;
         if (state.mtfOnly && !String(s.metadata?.mtf?.alignment || "").startsWith("aligned")) return false;
@@ -1192,10 +1280,19 @@ def generate_html(payload: Dict) -> str:
         const base = s.symbol.replace(/(USDT|USDC)$/, "");
         const quote = s.symbol.endsWith("USDC") ? "USDC" : "USDT";
 
+        const isLimit = (meta.entry_type || meta.futures?.entry_type) === "limit";
+        const limitDist = Number(meta.limit_distance_pct || 0);
+        const nowP = Number(meta.current_market_price || 0);
+
         const taBadge = fta
           ? `<span class="badge ${{fta.score >= 58 ? "b-long" : fta.score <= 42 ? "b-short" : "b-neutral"}} mono">TA ${{fta.score}}/100</span>`
           : "";
-        const safetyBadge = !sim.meetsMinOrder
+        const orderBadge = isLimit
+          ? `<span class="badge b-brand mono">LIMIT${{limitDist > 0 ? " " + limitDist.toFixed(2) + "%" : ""}}</span>`
+          : "";
+        const safetyBadge = sim.isMismatch
+          ? `<span class="badge b-short mono">MISMATCH · Built ${{esc(sim.clsLabel.split(" ")[0])}}</span>`
+          : !sim.meetsMinOrder
           ? `<span class="badge b-warn">Min $${{sim.minNotional}}</span>`
           : sim.status === "safe"
           ? `<span class="badge b-long mono">${{sim.lev}}x Safe</span>`
@@ -1218,6 +1315,7 @@ def generate_html(payload: Dict) -> str:
                 <div class="card-sub">
                   <span>${{esc(fmtStrat(s.strategy))}}</span>
                   <span class="mono">${{esc(tf)}}</span>
+                  ${{orderBadge}}
                   ${{conf.count >= 2 ? `<span class="badge b-brand">${{conf.count}}x Confluence</span>` : ""}}
                 </div>
               </div>
@@ -1229,7 +1327,7 @@ def generate_html(payload: Dict) -> str:
 
             <div class="card-levels">
               <div>
-                <div class="lvl-k">Entry</div>
+                <div class="lvl-k">${{isLimit ? `Limit Entry${{nowP ? " (Now " + fmtPrice(nowP) + ")" : ""}}` : "Entry"}}</div>
                 <div class="lvl-v">${{fmtPrice(s.entry_price)}}</div>
               </div>
               <div>
@@ -1345,6 +1443,19 @@ def generate_html(payload: Dict) -> str:
       document.getElementById("drawerTvLink").href =
         `https://www.tradingview.com/chart/?symbol=BINANCE:${{encodeURIComponent(s.symbol)}}&interval=${{tf === "15m" ? "15" : "60"}}`;
 
+      const isLimit = (meta.entry_type || fut.entry_type) === "limit";
+      const nowP = Number(meta.current_market_price || 0);
+      const limitDist = Number(meta.limit_distance_pct || 0);
+      const targetTab = sim.lev >= 75 ? "ultra_100x" : sim.lev >= 40 ? "scalp_50x" : "sniper_20x_35x";
+      const targetTabLabel = targetTab === "ultra_100x" ? "100x Limit Zone" : targetTab === "scalp_50x" ? "50x Scalp (5m)" : "20x–35x Sniper (15m)";
+
+      const mismatchHtml = sim.isMismatch
+        ? `<div class="callout rekt"><span><strong>Leverage Mismatch:</strong> Analisa ini dibuat untuk <strong>${{esc(sim.clsLabel)}}</strong> (SL ${{sim.slDistPct.toFixed(2)}}%). Jangan pakai ${{sim.lev}}x di SL ini!</span><button class="apply-pill" type="button" onclick="selectLevClass('${{targetTab}}');closeDrawer()">Buka ${{targetTabLabel}}</button></div>`
+        : "";
+      const limitBannerHtml = isLimit
+        ? `<div class="callout" style="background:var(--brand-soft);border-color:var(--brand-border);color:var(--brand)"><span><strong>LIMIT ORDER ZONE:</strong> Pasang Limit ${{isLong ? "Buy" : "Sell"}} di <strong>${{fmtPrice(s.entry_price)}}</strong>${{nowP ? ` (Now ${{fmtPrice(nowP)}}, ${{limitDist.toFixed(2)}}% away)` : ""}} · Maker fee ${{sim.feeRtPct.toFixed(2)}}%</span></div>`
+        : "";
+
       const safetyCopy = sim.status === "safe"
         ? `Safe: SL triggers before liquidation (+${{sim.bufPct.toFixed(1)}}% buffer)`
         : sim.status === "tight"
@@ -1353,7 +1464,7 @@ def generate_html(payload: Dict) -> str:
 
       const minOrderHtml = !sim.meetsMinOrder
         ? `<div class="callout tight"><span>Order size <strong>$${{sim.notional.toFixed(1)}}</strong> &lt; exchange min <strong>$${{sim.minNotional}}</strong></span>${{mp ? `<button class="apply-pill" type="button" onclick="applyMicroPlan()">Use $${{mp.recommended_margin_usd}} @ ${{mp.recommended_leverage}}x</button>` : ""}}</div>`
-        : `<div class="callout"><span>Passes min order ($${{sim.minNotional}}) &middot; Est. fee <strong class="mono">$${{sim.feeUsd.toFixed(3)}}</strong></span>${{mp && mp.eligible_under_10 ? `<button class="apply-pill" type="button" onclick="applyMicroPlan()">Micro $${{mp.recommended_margin_usd}} @ ${{mp.recommended_leverage}}x</button>` : ""}}</div>`;
+        : `<div class="callout"><span>Passes min order ($${{sim.minNotional}}) &middot; Est. fee <strong class="mono">$${{sim.feeUsd.toFixed(3)}}</strong> (${{sim.feeRtPct.toFixed(2)}}%)</span>${{mp && mp.eligible_under_10 ? `<button class="apply-pill" type="button" onclick="applyMicroPlan()">Micro $${{mp.recommended_margin_usd}} @ ${{mp.recommended_leverage}}x</button>` : ""}}</div>`;
 
       const tierRows = [5, 10, 20, 50, 100].map(lv => {{
         const ts = computeSim(s, lv, state.simMargin);
@@ -1431,11 +1542,13 @@ def generate_html(payload: Dict) -> str:
       const reasons = (meta.reasons || []).map(r => `<span class="badge b-neutral">${{esc(r)}}</span>`).join("");
 
       document.getElementById("drawerBody").innerHTML = `
+        ${{mismatchHtml}}
+        ${{limitBannerHtml}}
         ${{renderLadderHtml(s, sim)}}
 
         <div class="block">
           <div class="block-title">
-            <span>Position Risk &amp; Payoff</span>
+            <span>Position Risk &amp; Payoff · ${{esc(sim.clsLabel)}}</span>
             <span class="mono">$${{state.simMargin}} @ ${{sim.lev}}x (Max safe ${{sim.maxSafe}}x)</span>
           </div>
           ${{minOrderHtml}}
@@ -1514,7 +1627,22 @@ def generate_html(payload: Dict) -> str:
       toast(`Applied $${{mp.recommended_margin_usd}} @ ${{mp.recommended_leverage}}x`);
     }};
 
+    window.selectLevClass = function(cls) {{
+      state.levClass = cls;
+      document.querySelectorAll("#levClassStrip .lev-tab").forEach(t => {{
+        t.classList.toggle("active", t.dataset.cls === cls);
+      }});
+      if (cls === "ultra_100x") state.simLev = 100;
+      else if (cls === "scalp_50x") state.simLev = 50;
+      else if (cls === "sniper_20x_35x") state.simLev = 25;
+      else state.simLev = 0;
+      syncBudgetRail();
+      renderCards();
+    }};
+
     window.resetFilters = function() {{
+      state.levClass = "all";
+      state.simLev = 0;
       state.search = "";
       state.direction = "all";
       state.strategy = "all";
@@ -1524,10 +1652,12 @@ def generate_html(payload: Dict) -> str:
       state.posBtOnly = false;
       state.confOnly = false;
       state.mtfOnly = false;
+      document.querySelectorAll("#levClassStrip .lev-tab").forEach(t => t.classList.toggle("active", t.dataset.cls === "all"));
       document.getElementById("searchInput").value = "";
       document.getElementById("strategyFilter").value = "all";
       document.querySelectorAll(".seg button").forEach(b => b.classList.toggle("active", b.dataset.dir === "all"));
       ["microChip", "sniperChip", "safeChip", "posBtChip", "confChip", "mtfChip"].forEach(id => document.getElementById(id).classList.remove("active"));
+      syncBudgetRail();
       renderCards();
     }};
 
@@ -1561,8 +1691,10 @@ def generate_html(payload: Dict) -> str:
       document.getElementById("levBtTbody").innerHTML = entries.length
         ? entries.map(([name, st]) => {{
             const ls = st.leverage_sim || {{}};
-            const surv = ls["50x"] ? Math.round(Number(ls["50x"].survival_rate || 0) * 100) : null;
-            const cls = surv === null ? "b-neutral" : surv >= 70 ? "b-long" : surv >= 40 ? "b-warn" : "b-short";
+            const surv50 = ls["50x"] ? Math.round(Number(ls["50x"].survival_rate || 0) * 100) : null;
+            const surv100 = ls["100x"] ? Math.round(Number(ls["100x"].survival_rate || 0) * 100) : null;
+            const refSurv = name === "ultra_100x" ? surv100 : surv50;
+            const cls = refSurv === null ? "b-neutral" : refSurv >= 70 ? "b-long" : refSurv >= 40 ? "b-warn" : "b-short";
             return `
               <tr>
                 <td><strong>${{esc(fmtStrat(name))}}</strong></td>
@@ -1571,11 +1703,12 @@ def generate_html(payload: Dict) -> str:
                 <td class="num">${{cellLev(ls["10x"])}}</td>
                 <td class="num">${{cellLev(ls["20x"])}}</td>
                 <td class="num">${{cellLev(ls["50x"])}}</td>
-                <td class="num"><span class="badge ${{cls}} mono">${{surv !== null ? surv + "%" : "—"}}</span></td>
+                <td class="num">${{cellLev(ls["100x"])}}</td>
+                <td class="num"><span class="badge ${{cls}} mono">${{surv50 !== null ? surv50 + "%" : "—"}} / ${{surv100 !== null ? surv100 + "%" : "—"}}</span></td>
               </tr>
             `;
           }}).join("")
-        : `<tr><td colspan="7" style="text-align:center;padding:32px;color:var(--ink-3)">No leveraged data yet.</td></tr>`;
+        : `<tr><td colspan="8" style="text-align:center;padding:32px;color:var(--ink-3)">No leveraged data yet.</td></tr>`;
     }}
 
     function renderPolymarket() {{
@@ -1691,8 +1824,32 @@ def generate_html(payload: Dict) -> str:
         renderCards();
       }}
     }});
+    // Leverage-Class Tabs & Sidebar Presets (auto-sync so 50x/100x ALWAYS opens native tight-SL setups!)
+    document.querySelectorAll("#levClassStrip .lev-tab").forEach(tab => {{
+      tab.addEventListener("click", () => selectLevClass(tab.dataset.cls));
+    }});
     document.querySelectorAll("#railLevPresets .mini-btn").forEach(b => {{
-      b.addEventListener("click", () => setBudgetAndLev(state.simMargin, Number(b.dataset.l)));
+      b.addEventListener("click", () => {{
+        const lv = Number(b.dataset.l);
+        if (lv === 100) {{
+          selectLevClass("ultra_100x");
+          toast("Switched to 100x Limit Precision (5m · SL 0.25–0.38%)");
+        }} else if (lv === 50) {{
+          selectLevClass("scalp_50x");
+          toast("Switched to 50x Micro-Scalp (5m · SL 0.50–0.95%)");
+        }} else if (lv === 20) {{
+          state.levClass = "sniper_20x_35x";
+          document.querySelectorAll("#levClassStrip .lev-tab").forEach(t => t.classList.toggle("active", t.dataset.cls === "sniper_20x_35x"));
+          setBudgetAndLev(state.simMargin, 20);
+          toast("Switched to 20x–35x Sniper (15m · SL 0.7–1.8%)");
+        }} else if (lv === 5 || lv === 10) {{
+          state.levClass = "swing_5x_15x";
+          document.querySelectorAll("#levClassStrip .lev-tab").forEach(t => t.classList.toggle("active", t.dataset.cls === "swing_5x_15x"));
+          setBudgetAndLev(state.simMargin, lv);
+        }} else {{
+          selectLevClass("all");
+        }}
+      }});
     }});
     document.getElementById("railLevSlider").addEventListener("input", e => {{
       setBudgetAndLev(state.simMargin, Number(e.target.value));

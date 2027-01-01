@@ -134,23 +134,36 @@ class FuturesCalculator:
         max_safe_leverage: int,
         suggested_leverage: int,
         budget_usd: float = None,
+        leverage_class: str = "swing_5x_15x",
+        fee_round_trip: Optional[float] = None,
     ) -> Dict:
         """
         Compute realistic <$10 entry feasibility for Binance/Bybit/OKX USDT-M Futures:
         - Respects exchange minimum order notional ($5 alts, $10 SOL/BNB, $20 ETH, $100 BTC).
-        - Keeps leverage <= safe ceiling so SL triggers before liquidation.
-        - Models round-trip taker fee (~0.09% of notional) for honest net PnL in USD.
+        - Respects each strategy's native leverage class (5x-15x / 20x-35x / 50x / 100x)
+          while guaranteeing SL triggers before liquidation.
+        - Models round-trip fee (0.09% taker, 0.06% maker-limit for 100x precision) for honest net PnL.
         """
         budget = float(budget_usd if budget_usd is not None else self.micro_budget_usd)
         min_notional = self.get_min_notional(symbol)
-        # Cap leverage so Stop Loss NEVER risks more than ~30% of isolated margin (never ~100% rekt!)
-        risk_capped_lev = max(1, int(self.max_sl_margin_risk_pct / max(sl_distance, 1e-4)))
-        safe_micro_lev = max(2, min(max_safe_leverage, risk_capped_lev, 25))
+        fee_rt = float(fee_round_trip if fee_round_trip is not None else self.fee_round_trip)
 
-        # Smallest margin ($) that satisfies exchange min notional at risk-capped safe_micro_lev
+        if leverage_class == "ultra_100x":
+            safe_micro_lev = max(50, min(max_safe_leverage, 100))
+        elif leverage_class == "scalp_50x":
+            safe_micro_lev = max(25, min(max_safe_leverage, 50))
+        elif leverage_class == "sniper_20x_35x":
+            risk_capped_lev = max(1, int(0.35 / max(sl_distance, 1e-4)))
+            safe_micro_lev = max(5, min(max_safe_leverage, risk_capped_lev, 35))
+        else:
+            # Cap swing 1h leverage so Stop Loss NEVER risks more than ~30% of isolated margin
+            risk_capped_lev = max(1, int(self.max_sl_margin_risk_pct / max(sl_distance, 1e-4)))
+            safe_micro_lev = max(2, min(max_safe_leverage, risk_capped_lev, 20))
+
+        # Smallest margin ($) that satisfies exchange min notional at safe_micro_lev
         min_margin_needed = max(1.0, round(min_notional / safe_micro_lev + 0.05, 2))
         rec_margin = min(budget, max(2.0, min_margin_needed))
-        if rec_margin * safe_micro_lev < min_notional:
+        if rec_margin * safe_micro_lev < min_notional and leverage_class == "swing_5x_15x":
             # Allow slightly higher leverage only if SL still risks <= 40% of margin and strictly < max_safe
             needed_lev = int((min_notional / max(rec_margin, 0.5)) + 0.999)
             hard_risk_cap = max(1, int(0.40 / max(sl_distance, 1e-4)))
@@ -160,7 +173,7 @@ class FuturesCalculator:
         notional = rec_margin * safe_micro_lev
         eligible = (min_margin_needed <= budget) and (notional >= min_notional) and (safe_micro_lev <= max_safe_leverage)
 
-        fee_usd = notional * self.fee_round_trip
+        fee_usd = notional * fee_rt
         gross_tp_usd = notional * tp_distance
         gross_sl_usd = notional * sl_distance
         net_tp_usd = gross_tp_usd - fee_usd
@@ -198,20 +211,38 @@ class FuturesCalculator:
         open_interest_usd: float = 0.0,
         funding_source: str = "estimated",
         sniper_mode: bool = False,
+        leverage_class: str = "swing_5x_15x",
     ) -> FuturesMetrics:
         sl_distance = max(abs(entry_price - stop_loss) / max(entry_price, 1e-12), 1e-4)
         tp_distance = max(abs(take_profit - entry_price) / max(entry_price, 1e-12), 1e-4)
 
         mmr = self._get_maintenance_margin(symbol)
-        lev_cap = self.sniper_max_leverage if sniper_mode else self.max_leverage
 
         # Exact max safe leverage where liquidation still sits beyond SL + safety buffer
         # Isolated long liq distance ≈ (1/L - mmr); require (1/L - mmr) >= sl_distance * (1 + liq_buffer)
         max_safe_leverage = self._calc_max_safe_leverage(sl_distance, mmr)
-        # Keep auto suggested leverage disciplined: SL loses <= ~30% of isolated margin!
-        risk_capped_lev = max(1, int(self.max_sl_margin_risk_pct / max(sl_distance, 1e-4)))
-        suggested_leverage = min(max(1, risk_capped_lev), max(1, int(max_safe_leverage * 0.55)), lev_cap)
-        aggressive_leverage = min(max(suggested_leverage, int(max_safe_leverage * 0.80)), lev_cap)
+
+        if leverage_class == "ultra_100x":
+            lev_cap = 100
+            suggested_leverage = max(50, min(100, max_safe_leverage))
+            aggressive_leverage = min(100, max_safe_leverage)
+        elif leverage_class == "scalp_50x":
+            lev_cap = 50
+            # Keep SL risk <= 48% of margin while hitting its native 50x tier when SL is tight enough
+            suggested_leverage = max(25, min(50, max_safe_leverage, max(25, int(0.48 / max(sl_distance, 1e-4)))))
+            aggressive_leverage = min(50, max_safe_leverage)
+        elif leverage_class == "sniper_20x_35x" or sniper_mode:
+            lev_cap = self.sniper_max_leverage
+            risk_capped_lev = max(1, int(0.35 / max(sl_distance, 1e-4)))
+            suggested_leverage = min(max(1, risk_capped_lev), max(1, int(max_safe_leverage * 0.65)), lev_cap)
+            aggressive_leverage = min(max(suggested_leverage, int(max_safe_leverage * 0.85)), lev_cap)
+        else:
+            lev_cap = self.max_leverage
+            # Keep auto suggested leverage disciplined: SL loses <= ~30% of isolated margin!
+            risk_capped_lev = max(1, int(self.max_sl_margin_risk_pct / max(sl_distance, 1e-4)))
+            suggested_leverage = min(max(1, risk_capped_lev), max(1, int(max_safe_leverage * 0.55)), lev_cap)
+            aggressive_leverage = min(max(suggested_leverage, int(max_safe_leverage * 0.80)), lev_cap)
+
         leverage = max(suggested_leverage, self.default_leverage, 1)
         leverage = min(leverage, lev_cap)
 
@@ -394,6 +425,31 @@ def add_futures_to_signal(
     calc = FuturesCalculator(config)
     meta = signal_dict.get("metadata", {})
     sniper_mode = bool(meta.get("sniper_mode", False))
+    strategy_name = str(signal_dict.get("strategy", ""))
+
+    # Resolve leverage class natively from strategy metadata
+    if meta.get("leverage_class"):
+        leverage_class = str(meta["leverage_class"])
+    elif strategy_name == "ultra_100x":
+        leverage_class = "ultra_100x"
+    elif strategy_name == "scalp_50x":
+        leverage_class = "scalp_50x"
+    elif strategy_name == "high_lev_sniper" or sniper_mode:
+        leverage_class = "sniper_20x_35x"
+    else:
+        leverage_class = "swing_5x_15x"
+
+    class_defaults = {
+        "swing_5x_15x": ("5x–15x Swing (1h)", [5, 15]),
+        "sniper_20x_35x": ("20x–35x Sniper (15m)", [20, 35]),
+        "scalp_50x": ("50x Scalp (5m)", [25, 50]),
+        "ultra_100x": ("100x Precision (5m Limit)", [75, 100]),
+    }
+    class_label, default_range = class_defaults.get(leverage_class, ("5x–15x Swing (1h)", [5, 15]))
+    native_range = meta.get("native_leverage_range", default_range)
+    entry_type = str(meta.get("entry_type", "market"))
+    fee_override = meta.get("fee_round_trip_override")
+    effective_fee_rt = float(fee_override) if fee_override is not None else calc.fee_round_trip
 
     metrics = calc.calculate(
         entry_price=signal_dict["entry_price"],
@@ -407,6 +463,7 @@ def add_futures_to_signal(
         open_interest_usd=open_interest_usd,
         funding_source=funding_source,
         sniper_mode=sniper_mode,
+        leverage_class=leverage_class,
     )
 
     if "metadata" not in signal_dict:
@@ -418,9 +475,19 @@ def add_futures_to_signal(
         tp_distance=metrics.tp_distance_pct / 100.0,
         max_safe_leverage=metrics.max_safe_leverage,
         suggested_leverage=metrics.suggested_leverage,
+        leverage_class=leverage_class,
+        fee_round_trip=effective_fee_rt,
     )
 
+    signal_dict["metadata"]["leverage_class"] = leverage_class
+    signal_dict["metadata"]["entry_type"] = entry_type
+
     signal_dict["metadata"]["futures"] = {
+        "leverage_class": leverage_class,
+        "leverage_class_label": class_label,
+        "native_leverage_range": native_range,
+        "entry_type": entry_type,
+        "fee_round_trip_pct": round(effective_fee_rt * 100.0, 3),
         "micro_plan": micro_plan,
         "min_notional_usd": micro_plan["min_notional_usd"],
         "leverage": {

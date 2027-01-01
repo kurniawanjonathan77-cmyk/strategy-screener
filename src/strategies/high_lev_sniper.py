@@ -172,6 +172,10 @@ class HighLevSniperStrategy(BaseStrategy):
             metadata={
                 "timeframe": self.timeframe,
                 "sniper_mode": True,
+                "leverage_class": "sniper_20x_35x",
+                "target_leverage": 25,
+                "native_leverage_range": [20, 35],
+                "entry_type": "market",
                 "sl_pct": round(sl_pct * 100.0, 2),
                 "tp_pct": round(tp_pct * 100.0, 2),
                 "atr_pct": round(atr_pct * 100.0, 2),

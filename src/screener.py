@@ -24,8 +24,10 @@ from src.strategies import (
     MeanReversionScalpStrategy,
     MeanReversionStrategy,
     MomentumStrategy,
+    Scalp50xStrategy,
     SmartTAConfluenceStrategy,
     TrendFollowingStrategy,
+    Ultra100xStrategy,
     VolatilityStrategy,
     VolumeBreakoutStrategy,
 )
@@ -77,6 +79,8 @@ class StrategyScreener:
             "volume_breakout": VolumeBreakoutStrategy,
             "mean_reversion_scalp": MeanReversionScalpStrategy,
             "high_lev_sniper": HighLevSniperStrategy,
+            "scalp_50x": Scalp50xStrategy,
+            "ultra_100x": Ultra100xStrategy,
             "smart_ta_confluence": SmartTAConfluenceStrategy,
         }
         for name, cls in mapping.items():
@@ -105,6 +109,12 @@ class StrategyScreener:
             market_data_15m = await self._fetch_sniper_15m_data(market_data_1h)
             logger.info(f"Got 15m sniper data for {len(market_data_15m)} liquid symbols")
 
+        # 2c. Fetch 5m market data for top ultra-liquid pairs (for 50x Scalp & 100x Limit Precision)
+        market_data_5m: Dict[str, pd.DataFrame] = {}
+        if "scalp_50x" in self.strategies or "ultra_100x" in self.strategies:
+            market_data_5m = await self._fetch_scalp_5m_data(market_data_1h)
+            logger.info(f"Got 5m scalp/precision data for {len(market_data_5m)} ultra-liquid symbols")
+
         # Compute overall market regime from BTCUSDT
         btc_df = market_data_1h.get("BTCUSDT")
         self.market_regime = classify_market_regime(btc_df)
@@ -121,14 +131,14 @@ class StrategyScreener:
             pm_markets = await self.polymarket.get_markets()
             logger.info(f"Got {len(pm_markets)} Polymarket markets")
 
-        # 4. Run walk-forward backtests (1h + 15m sniper, with 5x/10x/20x/50x liquidation sim)
-        logger.info("Running walk-forward backtests (including leveraged liquidation sim)...")
-        await self._run_backtests(market_data_1h, market_data_15m)
+        # 4. Run walk-forward backtests (1h + 15m + 5m, with 5x/10x/20x/50x/100x liquidation sim)
+        logger.info("Running walk-forward backtests (1h, 15m, 5m + leveraged liquidation sim)...")
+        await self._run_backtests(market_data_1h, market_data_15m, market_data_5m)
         logger.info(f"Completed {len(self.all_backtests)} backtest runs")
 
-        # 5. Generate current signals (1h + 15m sniper, MTF, Live Funding/OI, Multi-Tier Lev Matrix, Confluence)
-        logger.info("Generating signals...")
-        await self._generate_signals(market_data_1h, market_data_15m, pm_markets)
+        # 5. Generate current signals across all 4 leverage classes
+        logger.info("Generating signals across all leverage classes...")
+        await self._generate_signals(market_data_1h, market_data_15m, market_data_5m, pm_markets)
 
         # 6. Generate interactive dashboard + JSON APIs
         logger.info("Generating dashboard...")
@@ -288,6 +298,31 @@ class StrategyScreener:
         fetched = await self.binance.get_multiple_market_data(ranked, interval="15m", days=11)
         return {sym: data.ohlcv for sym, data in fetched.items() if not data.ohlcv.empty}
 
+    async def _fetch_scalp_5m_data(
+        self, market_data_1h: Dict[str, pd.DataFrame]
+    ) -> Dict[str, pd.DataFrame]:
+        """Fetch 5m klines (~1000 bars = 3.5d) for top ultra-liquid pairs (50x Scalp & 100x Limit Precision)."""
+        c50 = int(self.config["strategies"].get("scalp_50x", {}).get("params", {}).get("max_symbols", 25))
+        c100 = int(self.config["strategies"].get("ultra_100x", {}).get("params", {}).get("max_symbols", 15))
+        max_5m_symbols = max(c50, c100)
+
+        ranked = sorted(
+            market_data_1h.keys(),
+            key=lambda s: (
+                s in {"BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"},
+                s in self.live_futures.snapshots,
+                self.symbol_24h_stats.get(s, {}).get("quote_volume_24h", 0.0),
+            ),
+            reverse=True,
+        )[:max_5m_symbols]
+
+        if not ranked:
+            return {}
+
+        logger.info(f"Fetching Binance 5m data for top {len(ranked)} ultra-liquid perp pairs...")
+        fetched = await self.binance.get_multiple_market_data(ranked, interval="5m", days=4)
+        return {sym: data.ohlcv for sym, data in fetched.items() if not data.ohlcv.empty}
+
     def _cg_to_binance(self, cg_symbol: str) -> str:
         mapping = {
             "bitcoin": "BTCUSDT",
@@ -307,16 +342,39 @@ class StrategyScreener:
         self,
         market_data_1h: Dict[str, pd.DataFrame],
         market_data_15m: Dict[str, pd.DataFrame],
+        market_data_5m: Dict[str, pd.DataFrame] = None,
     ):
-        """Run walk-forward backtests across 1h strategies and 15m high-lev sniper."""
+        """Run walk-forward backtests across 1h, 15m sniper, and 5m 50x/100x strategies."""
+        market_data_5m = market_data_5m or {}
         max_bt_symbols = self.config.get("backtest", {}).get("max_symbols", 40)
         ranked_1h = sorted(
             market_data_1h.keys(),
             key=lambda s: self.symbol_24h_stats.get(s, {}).get("quote_volume_24h", 0.0),
             reverse=True,
         )[:max_bt_symbols]
+        ranked_5m = sorted(
+            market_data_5m.keys(),
+            key=lambda s: self.symbol_24h_stats.get(s, {}).get("quote_volume_24h", 0.0),
+            reverse=True,
+        )
 
         for strategy_name, strategy in self.strategies.items():
+            if strategy_name in ("scalp_50x", "ultra_100x"):
+                cap = int(self.config["strategies"].get(strategy_name, {}).get("params", {}).get("max_symbols", 20))
+                symbols_to_test = ranked_5m[:cap]
+                logger.info(f"Backtesting {strategy_name} (5m) across {len(symbols_to_test)} symbols...")
+                for symbol in symbols_to_test:
+                    df = market_data_5m[symbol]
+                    if len(df) < 630:
+                        continue
+                    try:
+                        result = run_symbol_backtest(strategy, df, symbol, self.config, timeframe="5m")
+                        if result:
+                            self.all_backtests.append(result)
+                    except Exception as e:
+                        logger.error(f"Backtest error {strategy_name}/{symbol}: {e}")
+                continue
+
             if strategy_name == "high_lev_sniper":
                 symbols_to_test = list(market_data_15m.keys())
                 logger.info(f"Backtesting {strategy_name} (15m) across {len(symbols_to_test)} symbols...")
@@ -348,9 +406,10 @@ class StrategyScreener:
         self,
         market_data_1h: Dict[str, pd.DataFrame],
         market_data_15m: Dict[str, pd.DataFrame],
+        market_data_5m: Dict[str, pd.DataFrame],
         pm_markets: List,
     ):
-        """Generate current signals across 1h + 15m sniper with MTF, live futures, and confluence."""
+        """Generate current signals across 1h (5x-15x), 15m (20x-35x), and 5m (50x Scalp & 100x Limit)."""
         screening_cfg = self.config["screening"]
         mtf_enabled = self.config.get("multi_timeframe", {}).get("enabled", True)
         futures_cfg = self.config.get("futures", {})
@@ -442,12 +501,12 @@ class StrategyScreener:
 
             raw_crypto_signals.append(signal)
 
-        # 1h strategies
+        # 1h strategies (5x-15x Swing/Intraday)
         for symbol, df in market_data_1h.items():
             if len(df) < 30:
                 continue
             for strategy_name, strategy in self.strategies.items():
-                if strategy_name == "high_lev_sniper":
+                if strategy_name in ("high_lev_sniper", "scalp_50x", "ultra_100x"):
                     continue
                 try:
                     sig = strategy.generate_signal(df, symbol)
@@ -456,7 +515,7 @@ class StrategyScreener:
                 except Exception as e:
                     logger.error(f"Signal error {strategy_name}/{symbol}: {e}")
 
-        # 15m High-Leverage Sniper signals
+        # 15m High-Leverage Sniper signals (20x-35x)
         if "high_lev_sniper" in self.strategies:
             sniper_strat = self.strategies["high_lev_sniper"]
             for symbol, df_15m in market_data_15m.items():
@@ -468,6 +527,40 @@ class StrategyScreener:
                         _enrich_and_collect(symbol, "high_lev_sniper", sig, "15m")
                 except Exception as e:
                     logger.error(f"Signal error high_lev_sniper/{symbol}: {e}")
+
+        # 5m 50x Micro-Scalp & 100x Limit-Order Precision signals
+        ranked_5m = sorted(
+            (market_data_5m or {}).keys(),
+            key=lambda s: self.symbol_24h_stats.get(s, {}).get("quote_volume_24h", 0.0),
+            reverse=True,
+        )
+        if "scalp_50x" in self.strategies:
+            s50 = self.strategies["scalp_50x"]
+            cap50 = int(self.config["strategies"].get("scalp_50x", {}).get("params", {}).get("max_symbols", 25))
+            for symbol in ranked_5m[:cap50]:
+                df_5m = market_data_5m[symbol]
+                if len(df_5m) < 220:
+                    continue
+                try:
+                    sig = s50.generate_signal(df_5m, symbol)
+                    if sig:
+                        _enrich_and_collect(symbol, "scalp_50x", sig, "5m")
+                except Exception as e:
+                    logger.error(f"Signal error scalp_50x/{symbol}: {e}")
+
+        if "ultra_100x" in self.strategies:
+            s100 = self.strategies["ultra_100x"]
+            cap100 = int(self.config["strategies"].get("ultra_100x", {}).get("params", {}).get("max_symbols", 15))
+            for symbol in ranked_5m[:cap100]:
+                df_5m = market_data_5m[symbol]
+                if len(df_5m) < 220:
+                    continue
+                try:
+                    sig = s100.generate_signal(df_5m, symbol, live_scan=True)
+                    if sig:
+                        _enrich_and_collect(symbol, "ultra_100x", sig, "5m")
+                except Exception as e:
+                    logger.error(f"Signal error ultra_100x/{symbol}: {e}")
 
         # Cross-Strategy Confluence Scoring
         grouped = defaultdict(list)
@@ -533,14 +626,38 @@ class StrategyScreener:
             )
 
         raw_crypto_signals.sort(key=_rank_key, reverse=True)
-        top_n = int(screening_cfg.get("top_n", 50))
-        self.all_signals = raw_crypto_signals[:top_n] + pm_signals[:15]
+        top_n = int(screening_cfg.get("top_n", 65))
 
-        sniper_count = sum(1 for s in self.all_signals if s.strategy == "high_lev_sniper")
+        # Guarantee balanced representation across all 4 leverage classes so 50x & 100x setups
+        # are never drowned out by 1h swing signals
+        selected_crypto: List[Signal] = []
+        seen_ids = set()
+        for cls_name, quota in (("ultra_100x", 12), ("scalp_50x", 14), ("sniper_20x_35x", 14)):
+            picked = [s for s in raw_crypto_signals if s.metadata.get("leverage_class") == cls_name][:quota]
+            for s in picked:
+                key_id = (s.symbol, s.strategy, s.direction)
+                if key_id not in seen_ids:
+                    seen_ids.add(key_id)
+                    selected_crypto.append(s)
+
+        for s in raw_crypto_signals:
+            if len(selected_crypto) >= top_n:
+                break
+            key_id = (s.symbol, s.strategy, s.direction)
+            if key_id not in seen_ids:
+                seen_ids.add(key_id)
+                selected_crypto.append(s)
+
+        selected_crypto.sort(key=_rank_key, reverse=True)
+        self.all_signals = selected_crypto + pm_signals[:15]
+
+        sniper_count = sum(1 for s in selected_crypto if s.strategy == "high_lev_sniper")
+        s50_count = sum(1 for s in selected_crypto if s.strategy == "scalp_50x")
+        s100_count = sum(1 for s in selected_crypto if s.strategy == "ultra_100x")
         confluent_pairs = sum(1 for k, v in grouped.items() if len(set(v)) >= 2)
         logger.info(
             f"Generated {len(self.all_signals)} signals "
-            f"({len(raw_crypto_signals[:top_n])} crypto [{sniper_count} 15m sniper], "
+            f"({len(selected_crypto)} crypto [15m sniper: {sniper_count}, 5m 50x: {s50_count}, 5m 100x limit: {s100_count}], "
             f"{len(pm_signals[:15])} polymarket, {confluent_pairs} confluent pairs)"
         )
 

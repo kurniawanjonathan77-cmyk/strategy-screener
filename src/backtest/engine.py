@@ -45,8 +45,13 @@ class WalkForwardBacktest:
         symbol: str,
         timeframe: str = "1h",
     ) -> Optional[Dict]:
-        """Run walk-forward backtest on 1h or 15m OHLCV data, including leveraged liquidation sim."""
-        if timeframe == "15m":
+        """Run walk-forward backtest on 1h, 15m, or 5m OHLCV data, including leveraged liquidation sim."""
+        if timeframe == "5m":
+            bars_per_day = 288
+            train_window = 1 * bars_per_day
+            test_window = 1 * bars_per_day
+            step = 1 * bars_per_day
+        elif timeframe == "15m":
             bars_per_day = 96
             train_window = 2 * bars_per_day
             test_window = 2 * bars_per_day

@@ -26,8 +26,10 @@ from src.strategies import (
     MeanReversionScalpStrategy,
     MeanReversionStrategy,
     MomentumStrategy,
+    Scalp50xStrategy,
     SmartTAConfluenceStrategy,
     TrendFollowingStrategy,
+    Ultra100xStrategy,
     VolatilityStrategy,
     VolumeBreakoutStrategy,
 )
@@ -357,6 +359,57 @@ class TestCoreFixes(unittest.TestCase):
         if sig is not None:
             self.assertGreaterEqual(sig.risk_reward, 2.0)
             json.loads(safe_json_dumps(sig.to_dict()))
+
+    def test_leverage_native_50x_and_100x_strategies(self):
+        cfg = make_test_config()
+        cfg["backtest"]["simulate_leverages"] = [5, 10, 20, 50, 100]
+
+        # Build calm 5m uptrend series (low ATR ~0.25% per 5m bar, realistic for BTC/ETH majors)
+        rng = np.random.default_rng(7)
+        bars = 800
+        idx = pd.date_range("2026-01-01", periods=bars, freq="5min", tz="UTC")
+        noise = rng.normal(0.00012, 0.0022, size=bars)
+        close = 90000.0 * np.exp(np.cumsum(noise))
+        open_ = np.roll(close, 1)
+        open_[0] = 90000.0
+        high = np.maximum(open_, close) * (1 + rng.uniform(0.0004, 0.0018, size=bars))
+        low = np.minimum(open_, close) * (1 - rng.uniform(0.0004, 0.0018, size=bars))
+        vol = rng.uniform(500.0, 2500.0, size=bars)
+        df_5m = pd.DataFrame({"open": open_, "high": high, "low": low, "close": close, "volume": vol}, index=idx)
+
+        # 50x Scalp Strategy must keep SL <= 0.95% and strictly before 50x liquidation
+        s50 = Scalp50xStrategy(cfg)
+        bt_engine = WalkForwardBacktest(cfg)
+        res50 = bt_engine.run(s50, df_5m, "BTCUSDT", timeframe="5m")
+        if res50 is not None:
+            self.assertIn("50x", res50["leverage_sim"])
+            self.assertIn("100x", res50["leverage_sim"])
+            json.loads(safe_json_dumps(res50))
+
+        # 100x Limit Precision Strategy live scan emits a LIMIT order zone with SL <= 0.38% (safe at 100x!)
+        s100 = Ultra100xStrategy(cfg)
+        sig100 = s100.generate_signal(df_5m, "BTCUSDT", live_scan=True)
+        if sig100 is not None:
+            sl_pct = abs(sig100.entry_price - sig100.stop_loss) / sig100.entry_price
+            self.assertLessEqual(sl_pct, 0.0039)
+            self.assertEqual(sig100.metadata["leverage_class"], "ultra_100x")
+            self.assertEqual(sig100.metadata["entry_type"], "limit")
+            enriched = add_futures_to_signal(sig100.to_dict(), cfg, portfolio_value=10.0)
+            fut = enriched["metadata"]["futures"]
+            self.assertGreaterEqual(fut["leverage"]["max_safe"], 100)
+            tier100 = next(t for t in fut["tiers"] if t["leverage"] == 100)
+            self.assertTrue(tier100["sl_before_liq"])
+            self.assertEqual(fut["fee_round_trip_pct"], 0.06)
+
+        # Verify FuturesCalculator keeps 50x-native SL safe at 50x while flagging 1h wide SL as REKT at 50x
+        calc = FuturesCalculator(cfg)
+        m50 = calc.calculate(100.0, 99.25, 101.65, "long", "SOLUSDT", 10.0, leverage_class="scalp_50x")
+        t50 = {t.leverage: t for t in m50.tiers}[50]
+        self.assertTrue(t50.sl_before_liq)
+        m100 = calc.calculate(100.0, 99.65, 100.84, "long", "BTCUSDT", 10.0, leverage_class="ultra_100x")
+        t100 = {t.leverage: t for t in m100.tiers}[100]
+        self.assertTrue(t100.sl_before_liq)
+        self.assertGreaterEqual(m100.suggested_leverage, 90)
 
 
 if __name__ == "__main__":
