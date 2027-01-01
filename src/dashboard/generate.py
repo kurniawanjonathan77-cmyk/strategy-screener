@@ -1,4 +1,4 @@
-"""Dashboard Generator - Nordic Quant Studio UI (Card-Feed + Left Budget Rail + Slide-Over Blueprint Drawer)"""
+"""Dashboard Generator - Flat Native Split-Pane Desk UI"""
 
 import html as html_lib
 from collections import defaultdict
@@ -169,7 +169,7 @@ def generate_dashboard(
 
 
 def generate_html(payload: Dict) -> str:
-    """Build a crisp Nordic Quant Studio interface — airy daylight default + midnight slate dark mode."""
+    """Build a flat, native desktop split-pane trade desk (crisp sheet light + graphite dark)."""
     title = html_lib.escape(str(payload.get("title", "Strategy Screener")))
     repo_url = html_lib.escape(str(payload.get("repo_url", "https://github.com")))
     update_min = int(payload.get("update_interval_min", 30))
@@ -183,869 +183,587 @@ def generate_html(payload: Dict) -> str:
   <title>{title}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=IBM+Plex+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" defer></script>
   <style>
     :root {{
-      --bg: #f6f8fb;
-      --surface: #ffffff;
-      --surface-subtle: #f0f3f8;
-      --surface-hover: #f8fafd;
-      --border: #e3e8f0;
-      --border-strong: #cbd5e1;
-      --ink: #0f172a;
-      --ink-2: #475569;
-      --ink-3: #64748b;
-      --brand: #2563eb;
-      --brand-hover: #1d4ed8;
-      --brand-soft: #eff6ff;
-      --brand-border: #bfdbfe;
-      --long: #059669;
-      --long-soft: #ecfdf5;
-      --long-border: #a7f3d0;
-      --short: #e11d48;
-      --short-soft: #fff1f2;
-      --short-border: #fecdd3;
-      --warn: #d97706;
-      --warn-soft: #fffbeb;
-      --warn-border: #fde68a;
-      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
-      --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.08);
-      --shadow-drawer: -12px 0 36px rgba(15, 23, 42, 0.14);
-      --font-display: "Space Grotesk", -apple-system, BlinkMacSystemFont, sans-serif;
-      --font-body: "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
-      --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
-      --radius-sm: 8px;
-      --radius-md: 12px;
-      --radius-lg: 16px;
-      --ring: 0 0 0 2px var(--surface), 0 0 0 4px var(--brand);
+      --bg: #ffffff;
+      --bg-subtle: #f5f6f8;
+      --bg-hover: #f0f2f5;
+      --bg-selected: #eceff3;
+      --line: #e4e6eb;
+      --line-strong: #cdd2da;
+
+      --ink: #14171a;
+      --ink-2: #536471;
+      --ink-3: #83919e;
+
+      --inv-bg: #14171a;
+      --inv-ink: #ffffff;
+
+      --pos: #137333;
+      --neg: #c5221f;
+      --warn: #a65c00;
+
+      --warn-bg: #fdf6ec;
+      --neg-bg: #fceeee;
+      --info-bg: #f1f4f9;
+
+      --font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }}
 
     [data-theme="dark"] {{
-      --bg: #0e1117;
-      --surface: #151a23;
-      --surface-subtle: #1c222e;
-      --surface-hover: #1a202c;
-      --border: #262e3d;
-      --border-strong: #374357;
-      --ink: #f1f5f9;
-      --ink-2: #94a3b8;
-      --ink-3: #64748b;
-      --brand: #3b82f6;
-      --brand-hover: #60a5fa;
-      --brand-soft: rgba(59, 130, 246, 0.14);
-      --brand-border: rgba(59, 130, 246, 0.35);
-      --long: #10b981;
-      --long-soft: rgba(16, 185, 129, 0.13);
-      --long-border: rgba(16, 185, 129, 0.32);
-      --short: #fb7185;
-      --short-soft: rgba(251, 113, 133, 0.13);
-      --short-border: rgba(251, 113, 133, 0.32);
-      --warn: #f59e0b;
-      --warn-soft: rgba(245, 158, 11, 0.14);
-      --warn-border: rgba(245, 158, 11, 0.35);
-      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
-      --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.38);
-      --shadow-drawer: -14px 0 40px rgba(0, 0, 0, 0.55);
+      --bg: #16181c;
+      --bg-subtle: #1d2026;
+      --bg-hover: #23272f;
+      --bg-selected: #282d37;
+      --line: #2b3038;
+      --line-strong: #3e4551;
+
+      --ink: #ebedf0;
+      --ink-2: #9ba3ae;
+      --ink-3: #6c7480;
+
+      --inv-bg: #ebedf0;
+      --inv-ink: #16181c;
+
+      --pos: #34c759;
+      --neg: #ff5a52;
+      --warn: #f0a83c;
+
+      --warn-bg: #292218;
+      --neg-bg: #2a1c1c;
+      --info-bg: #1f242e;
     }}
 
     *, *::before, *::after {{ box-sizing: border-box; margin: 0; padding: 0; }}
-    html {{ font-size: 15px; -webkit-font-smoothing: antialiased; }}
+    html {{ font-size: 14px; -webkit-font-smoothing: antialiased; }}
     body {{
-      font-family: var(--font-body);
+      font-family: var(--font);
+      font-feature-settings: "cv02", "cv03", "cv04", "tnum";
       background: var(--bg);
       color: var(--ink);
-      line-height: 1.5;
+      line-height: 1.45;
       min-height: 100vh;
+      overflow-x: hidden;
     }}
     button, input, select {{ font: inherit; color: inherit; }}
-    button {{ cursor: pointer; }}
+    button {{ cursor: pointer; background: none; border: none; }}
     a {{ color: inherit; text-decoration: none; }}
-    :focus-visible {{ outline: none; box-shadow: var(--ring); border-radius: var(--radius-sm); }}
-    @media (prefers-reduced-motion: reduce) {{
-      *, *::before, *::after {{ transition: none !important; animation: none !important; }}
-    }}
+    :focus-visible {{ outline: 2px solid var(--ink); outline-offset: 1px; }}
 
-    .mono {{ font-family: var(--font-mono); font-variant-numeric: tabular-nums; }}
-    .pos {{ color: var(--long); }}
-    .neg {{ color: var(--short); }}
+    .tnum {{ font-variant-numeric: tabular-nums; }}
+    .pos {{ color: var(--pos); }}
+    .neg {{ color: var(--neg); }}
     .warn {{ color: var(--warn); }}
     .muted {{ color: var(--ink-2); }}
+    .faint {{ color: var(--ink-3); }}
 
-    /* App Shell: Left Rail + Fluid Main Workspace */
-    .shell {{
-      display: grid;
-      grid-template-columns: 248px minmax(0, 1fr);
-      min-height: 100vh;
-    }}
-
-    /* Left Sidebar */
-    .sidebar {{
-      background: var(--surface);
-      border-right: 1px solid var(--border);
-      padding: 20px 16px;
-      display: flex; flex-direction: column; gap: 22px;
-      position: sticky; top: 0; height: 100vh; overflow-y: auto;
-    }}
-    .brand {{
-      display: flex; align-items: center; justify-content: space-between; gap: 10px;
-      padding: 0 4px;
-    }}
-    .brand-left {{ display: flex; align-items: center; gap: 10px; }}
-    .brand-logo {{
-      width: 30px; height: 30px; border-radius: 9px;
-      background: var(--brand); color: #ffffff;
-      display: grid; place-items: center; flex-shrink: 0;
-    }}
-    .brand-name {{
-      font-family: var(--font-display); font-weight: 700; font-size: 1.02rem;
-      letter-spacing: -0.025em; line-height: 1.15;
-    }}
-    .brand-tag {{ font-size: 0.72rem; color: var(--ink-3); }}
-
-    .nav-list {{ display: flex; flex-direction: column; gap: 4px; }}
-    .nav-item {{
-      border: none; background: transparent; color: var(--ink-2);
-      padding: 9px 11px; border-radius: 9px; font-size: 0.88rem; font-weight: 600;
-      display: flex; align-items: center; justify-content: space-between; gap: 8px;
-      transition: background 0.14s, color 0.14s;
-      text-align: left;
-    }}
-    .nav-item-left {{ display: flex; align-items: center; gap: 9px; }}
-    .nav-item:hover {{ background: var(--surface-subtle); color: var(--ink); }}
-    .nav-item.active {{ background: var(--brand-soft); color: var(--brand); }}
-    .nav-pill {{
-      font-family: var(--font-mono); font-size: 0.72rem; padding: 1px 7px;
-      border-radius: 99px; background: var(--surface-subtle); color: var(--ink-2);
-    }}
-    .nav-item.active .nav-pill {{ background: var(--surface); color: var(--brand); border: 1px solid var(--brand-border); }}
-
-    /* Sidebar Quick Budget & Leverage Controller */
-    .rail-box {{
+    /* Top Navigation Bar (46px flat) */
+    .topbar {{
+      height: 46px;
+      padding: 0 20px;
+      border-bottom: 1px solid var(--line);
       background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-md);
-      padding: 13px;
-      display: flex; flex-direction: column; gap: 11px;
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      position: sticky; top: 0; z-index: 40;
     }}
-    .rail-title {{
-      font-family: var(--font-display); font-size: 0.8rem; font-weight: 700;
-      color: var(--ink); display: flex; justify-content: space-between; align-items: center;
-    }}
-    .rail-sub {{ font-size: 0.73rem; color: var(--ink-3); }}
-    .pill-grid-4 {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }}
-    .pill-grid-3 {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }}
-    .mini-btn {{
-      height: 28px; border-radius: 6px; border: 1px solid var(--border);
-      background: var(--surface); color: var(--ink-2);
-      font-family: var(--font-mono); font-size: 0.73rem; font-weight: 600;
-      transition: all 0.14s;
-    }}
-    .mini-btn:hover {{ border-color: var(--border-strong); color: var(--ink); }}
-    .mini-btn.active {{ background: var(--brand); color: #ffffff; border-color: var(--brand); }}
-    .mini-btn.warn-btn.active {{ background: var(--short); color: #ffffff; border-color: var(--short); }}
+    .topbar-left {{ display: flex; align-items: center; gap: 24px; min-width: 0; }}
+    .wordmark {{ font-weight: 600; font-size: 0.96rem; letter-spacing: -0.02em; white-space: nowrap; }}
 
-    .custom-input-row {{
-      display: flex; align-items: center; justify-content: space-between; gap: 8px;
-      background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
-      padding: 5px 10px;
+    .nav-tabs {{ display: flex; align-items: stretch; height: 46px; gap: 4px; }}
+    .nav-tab {{
+      padding: 0 10px;
+      font-size: 0.9rem; font-weight: 500; color: var(--ink-2);
+      border-bottom: 2px solid transparent;
+      display: inline-flex; align-items: center; gap: 6px;
+      white-space: nowrap;
     }}
-    .custom-input-row input {{
-      width: 100%; border: none; background: transparent; outline: none;
-      font-family: var(--font-mono); font-size: 0.84rem; font-weight: 600; text-align: right;
-    }}
-    .rail-slider {{ width: 100%; accent-color: var(--brand); cursor: pointer; }}
+    .nav-tab:hover {{ color: var(--ink); }}
+    .nav-tab.active {{ color: var(--ink); border-bottom-color: var(--ink); font-weight: 600; }}
+    .nav-count {{ font-size: 0.8rem; color: var(--ink-3); font-weight: 400; }}
 
-    .sidebar-foot {{
-      margin-top: auto; padding-top: 14px; border-top: 1px solid var(--border);
-      display: flex; flex-direction: column; gap: 8px; font-size: 0.76rem; color: var(--ink-3);
+    .topbar-right {{ display: flex; align-items: center; gap: 16px; font-size: 0.84rem; white-space: nowrap; }}
+    .btc-readout {{ display: flex; align-items: center; gap: 8px; color: var(--ink-2); }}
+    .btc-readout strong {{ color: var(--ink); font-weight: 600; }}
+    .theme-btn {{
+      padding: 4px 9px; border: 1px solid var(--line); border-radius: 5px;
+      font-size: 0.8rem; color: var(--ink-2);
     }}
-    .foot-links {{ display: flex; flex-wrap: wrap; gap: 8px; }}
-    .foot-links a:hover {{ color: var(--brand); text-decoration: underline; }}
-
-    /* Main Content Area */
-    .main {{
-      min-width: 0;
-      padding: 24px 30px 56px;
-      max-width: 1240px;
-      width: 100%;
-      margin: 0 auto;
-    }}
-
-    /* Top Header */
-    .page-head {{
-      display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between;
-      gap: 14px; margin-bottom: 18px;
-    }}
-    .page-title {{
-      font-family: var(--font-display); font-size: 1.55rem; font-weight: 700;
-      letter-spacing: -0.03em; line-height: 1.2;
-    }}
-    .page-subtitle {{ font-size: 0.88rem; color: var(--ink-2); margin-top: 4px; }}
-    .head-actions {{ display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }}
-
-    .pulse-chip {{
-      display: inline-flex; align-items: center; gap: 8px;
-      padding: 7px 12px; border-radius: 99px;
-      background: var(--surface); border: 1px solid var(--border);
-      font-size: 0.8rem; box-shadow: var(--shadow-sm);
-    }}
-
-    /* Leverage-Native Class Switcher */
-    .lev-class-strip {{
-      display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px;
-      margin-bottom: 14px;
-    }}
-    .lev-tab {{
-      text-align: left; padding: 10px 12px; border-radius: var(--radius-md);
-      background: var(--surface); border: 1px solid var(--border);
-      display: flex; flex-direction: column; gap: 3px;
-      transition: border-color 0.14s, background 0.14s, box-shadow 0.14s;
-    }}
-    .lev-tab:hover {{ border-color: var(--border-strong); background: var(--surface-hover); }}
-    .lev-tab.active {{
-      border-color: var(--brand); background: var(--brand-soft);
-      box-shadow: 0 0 0 1px var(--brand);
-    }}
-    .lev-tab.active.danger-tab {{
-      border-color: var(--short); background: var(--short-soft);
-      box-shadow: 0 0 0 1px var(--short);
-    }}
-    .lev-tab-top {{ display: flex; justify-content: space-between; align-items: center; gap: 6px; }}
-    .lev-tab-name {{ font-family: var(--font-display); font-size: 0.84rem; font-weight: 700; color: var(--ink); }}
-    .lev-tab.active .lev-tab-name {{ color: var(--brand); }}
-    .lev-tab.active.danger-tab .lev-tab-name {{ color: var(--short); }}
-    .lev-tab-cnt {{
-      font-family: var(--font-mono); font-size: 0.71rem; font-weight: 600;
-      padding: 1px 6px; border-radius: 99px;
-      background: var(--bg); color: var(--ink-2); border: 1px solid var(--border);
-    }}
-    .lev-tab-sub {{ font-size: 0.71rem; color: var(--ink-3); font-family: var(--font-mono); }}
-    @media (max-width: 900px) {{
-      .lev-class-strip {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
-    }}
-    .pulse-dot {{ width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }}
-    .pulse-dot.bull {{ background: var(--long); }}
-    .pulse-dot.bear {{ background: var(--short); }}
-    .pulse-dot.neutral {{ background: var(--warn); }}
-
-    .icon-toggle {{
-      width: 36px; height: 36px; border-radius: 10px;
-      border: 1px solid var(--border); background: var(--surface);
-      color: var(--ink-2); display: grid; place-items: center;
-      box-shadow: var(--shadow-sm); transition: color 0.14s, border-color 0.14s;
-    }}
-    .icon-toggle:hover {{ color: var(--ink); border-color: var(--border-strong); }}
-
-    /* Filter Bar */
-    .filter-panel {{
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-md);
-      padding: 12px 14px;
-      box-shadow: var(--shadow-sm);
-      display: flex; flex-direction: column; gap: 10px;
-      margin-bottom: 20px;
-    }}
-    .filter-row {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }}
-    .search-wrap {{ position: relative; flex: 1; min-width: 210px; }}
-    .search-wrap svg {{
-      position: absolute; left: 11px; top: 50%; transform: translateY(-50%);
-      color: var(--ink-3); pointer-events: none;
-    }}
-    .search-wrap input {{
-      width: 100%; height: 38px; padding: 0 12px 0 35px;
-      border-radius: 9px; border: 1px solid var(--border);
-      background: var(--bg); font-size: 0.87rem;
-    }}
-    .search-wrap input:focus {{ border-color: var(--brand); outline: none; background: var(--surface); }}
-
-    .seg {{
-      display: inline-flex; padding: 3px; border-radius: 9px;
-      background: var(--bg); border: 1px solid var(--border);
-    }}
-    .seg button {{
-      border: none; background: transparent; color: var(--ink-2);
-      padding: 5px 12px; border-radius: 6px; font-size: 0.82rem; font-weight: 600;
-    }}
-    .seg button.active {{ background: var(--surface); color: var(--ink); box-shadow: var(--shadow-sm); }}
-
-    .select-clean {{
-      height: 38px; padding: 0 11px; border-radius: 9px;
-      background: var(--bg); border: 1px solid var(--border);
-      font-size: 0.84rem; font-weight: 500;
-    }}
-
-    .chip {{
-      height: 31px; padding: 0 11px; border-radius: 99px;
-      border: 1px solid var(--border); background: var(--surface);
-      color: var(--ink-2); font-size: 0.79rem; font-weight: 600;
-      display: inline-flex; align-items: center; gap: 5px;
-      transition: all 0.14s;
-    }}
-    .chip:hover {{ border-color: var(--border-strong); color: var(--ink); }}
-    .chip.active {{ background: var(--brand-soft); border-color: var(--brand-border); color: var(--brand); }}
-    .chip.green.active {{ background: var(--long-soft); border-color: var(--long-border); color: var(--long); }}
-    .results-meta {{ margin-left: auto; font-size: 0.8rem; color: var(--ink-3); display: flex; align-items: center; gap: 10px; }}
-    .clear-btn {{ border: none; background: transparent; color: var(--brand); font-weight: 600; font-size: 0.8rem; }}
-    .clear-btn:hover {{ text-decoration: underline; }}
-
-    /* 2-Column Opportunity Cards Grid */
-    .cards-grid {{
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 16px;
-    }}
-
-    .opp-card {{
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-lg);
-      padding: 18px 20px;
-      box-shadow: var(--shadow-sm);
-      display: flex; flex-direction: column; gap: 14px;
-      cursor: pointer;
-      transition: border-color 0.16s, box-shadow 0.16s;
-      position: relative;
-    }}
-    .opp-card:hover {{
-      border-color: var(--brand-border);
-      box-shadow: var(--shadow-md);
-    }}
-    .opp-card.selected {{
-      border-color: var(--brand);
-      box-shadow: 0 0 0 1px var(--brand), var(--shadow-md);
-    }}
-
-    .card-top {{ display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }}
-    .coin-title {{
-      font-family: var(--font-display); font-size: 1.15rem; font-weight: 700;
-      letter-spacing: -0.02em; display: flex; align-items: center; gap: 7px;
-    }}
-    .coin-quote {{ font-size: 0.8rem; font-weight: 500; color: var(--ink-3); }}
-    .card-sub {{ font-size: 0.8rem; color: var(--ink-2); margin-top: 2px; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }}
-
-    .badge {{
-      display: inline-flex; align-items: center; gap: 4px;
-      padding: 3px 9px; border-radius: 99px; font-size: 0.74rem; font-weight: 600;
-      border: 1px solid transparent; white-space: nowrap;
-    }}
-    .b-long {{ background: var(--long-soft); color: var(--long); border-color: var(--long-border); }}
-    .b-short {{ background: var(--short-soft); color: var(--short); border-color: var(--short-border); }}
-    .b-brand {{ background: var(--brand-soft); color: var(--brand); border-color: var(--brand-border); }}
-    .b-warn {{ background: var(--warn-soft); color: var(--warn); border-color: var(--warn-border); }}
-    .b-neutral {{ background: var(--surface-subtle); color: var(--ink-2); border-color: var(--border); }}
-
-    /* Mini Price Map Strip inside Card */
-    .card-levels {{
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 11px 13px;
-      display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;
-    }}
-    .lvl-k {{ font-size: 0.71rem; color: var(--ink-3); }}
-    .lvl-v {{ font-family: var(--font-mono); font-size: 0.86rem; font-weight: 600; margin-top: 1px; }}
-
-    /* Live Simulated Payoff Strip */
-    .payoff-row {{
-      display: grid; grid-template-columns: 1fr 1fr; gap: 10px;
-    }}
-    .payoff-box {{
-      border-radius: 10px; padding: 9px 12px;
-      border: 1px solid var(--border); background: var(--surface-subtle);
-      display: flex; flex-direction: column; gap: 1px;
-    }}
-    .payoff-box.gain {{ background: var(--long-soft); border-color: var(--long-border); }}
-    .payoff-box.risk {{ background: var(--short-soft); border-color: var(--short-border); }}
-    .payoff-k {{ font-size: 0.72rem; color: var(--ink-2); }}
-    .payoff-v {{ font-family: var(--font-mono); font-size: 0.96rem; font-weight: 700; }}
-    .payoff-sub {{ font-family: var(--font-mono); font-size: 0.72rem; color: var(--ink-2); }}
-
-    .card-foot {{
-      display: flex; align-items: center; justify-content: space-between; gap: 8px;
-      padding-top: 10px; border-top: 1px solid var(--border);
-      font-size: 0.78rem; color: var(--ink-2); flex-wrap: wrap;
-    }}
-    .card-foot-left {{ display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }}
-    .inspect-cta {{
-      color: var(--brand); font-weight: 600; font-size: 0.8rem;
-      display: inline-flex; align-items: center; gap: 4px;
-    }}
+    .theme-btn:hover {{ border-color: var(--line-strong); color: var(--ink); }}
 
     /* Views */
     .view {{ display: none; }}
     .view.active {{ display: block; }}
 
-    /* Backtest & Polymarket Panels */
-    .panel {{
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-lg);
-      box-shadow: var(--shadow-sm);
-      margin-bottom: 18px;
-      overflow: hidden;
+    /* Leverage & Sizing Bar (under topbar on Setups view) */
+    .desk-bar {{
+      padding: 0 20px;
+      min-height: 44px;
+      border-bottom: 1px solid var(--line);
+      background: var(--bg-subtle);
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
     }}
-    .panel-head {{
-      padding: 16px 20px; border-bottom: 1px solid var(--border);
-      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
+    .lev-tabs {{ display: flex; align-items: stretch; gap: 2px; overflow-x: auto; }}
+    .lev-tab {{
+      height: 44px; padding: 0 12px;
+      font-size: 0.86rem; font-weight: 500; color: var(--ink-2);
+      border-bottom: 2px solid transparent;
+      display: inline-flex; align-items: center; gap: 6px;
+      white-space: nowrap;
     }}
-    .panel-head h2 {{ font-family: var(--font-display); font-size: 1.02rem; font-weight: 700; }}
-    .panel-sub {{ font-size: 0.8rem; color: var(--ink-3); }}
-    .charts-row {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-bottom: 18px; }}
-    .chart-box {{ padding: 16px 20px; height: 260px; }}
+    .lev-tab:hover {{ color: var(--ink); }}
+    .lev-tab.active {{ color: var(--ink); border-bottom-color: var(--ink); font-weight: 600; }}
+    .lev-tab .sl-hint {{ font-size: 0.76rem; color: var(--ink-3); font-weight: 400; }}
+    .lev-tab .cnt {{ font-size: 0.78rem; color: var(--ink-3); }}
 
-    .table-wrap {{ width: 100%; overflow-x: auto; }}
-    table {{ width: 100%; border-collapse: collapse; font-size: 0.85rem; }}
-    th, td {{ padding: 11px 16px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }}
-    th {{ background: var(--bg); color: var(--ink-3); font-size: 0.74rem; font-weight: 600; }}
-    th.num, td.num {{ text-align: right; }}
-    tr:last-child td {{ border-bottom: none; }}
-    tbody tr:hover {{ background: var(--surface-hover); }}
-
-    /* Slide-Over Trade Blueprint Drawer */
-    .drawer-backdrop {{
-      position: fixed; inset: 0; z-index: 80;
-      background: rgba(15, 23, 42, 0.38);
-      backdrop-filter: blur(3px);
-      opacity: 0; pointer-events: none; transition: opacity 0.18s;
+    /* Inline Position Sizing Controls */
+    .sizing-bar {{
+      display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+      padding: 6px 0; font-size: 0.82rem;
     }}
-    .drawer-backdrop.open {{ opacity: 1; pointer-events: auto; }}
+    .sz-group {{ display: inline-flex; align-items: center; gap: 6px; }}
+    .sz-label {{ color: var(--ink-2); font-weight: 500; }}
+    .seg-inline {{
+      display: inline-flex; border: 1px solid var(--line-strong); border-radius: 5px;
+      overflow: hidden; background: var(--bg);
+    }}
+    .seg-inline button {{
+      height: 26px; padding: 0 8px; font-size: 0.8rem; color: var(--ink-2);
+      border-right: 1px solid var(--line);
+    }}
+    .seg-inline button:last-child {{ border-right: none; }}
+    .seg-inline button:hover {{ color: var(--ink); background: var(--bg-hover); }}
+    .seg-inline button.active {{ background: var(--inv-bg); color: var(--inv-ink); font-weight: 500; }}
 
-    .drawer {{
-      position: fixed; top: 0; right: 0; bottom: 0; z-index: 90;
-      width: min(520px, 100vw);
-      background: var(--surface);
-      border-left: 1px solid var(--border);
-      box-shadow: var(--shadow-drawer);
-      transform: translateX(100%);
-      transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+    .num-input {{
+      width: 68px; height: 26px; padding: 0 7px;
+      border: 1px solid var(--line-strong); border-radius: 5px;
+      background: var(--bg); text-align: right; font-size: 0.82rem; font-weight: 500;
+    }}
+    .lev-range {{ width: 76px; accent-color: var(--ink); cursor: pointer; }}
+
+    /* Split-Pane Trade Desk */
+    .split-desk {{
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 440px;
+      height: calc(100vh - 91px);
+      min-height: 540px;
+    }}
+
+    /* Left Pane: Filter Row + Scannable List */
+    .list-pane {{
+      display: flex; flex-direction: column;
+      border-right: 1px solid var(--line);
+      min-width: 0; height: 100%; overflow: hidden;
+    }}
+    .filter-strip {{
+      padding: 8px 16px;
+      border-bottom: 1px solid var(--line);
+      background: var(--bg);
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+    }}
+    .search-input {{
+      flex: 1 1 170px; min-width: 140px; height: 30px; padding: 0 9px;
+      border: 1px solid var(--line); border-radius: 5px; background: var(--bg-subtle);
+      font-size: 0.84rem;
+    }}
+    .search-input:focus {{ background: var(--bg); border-color: var(--line-strong); outline: none; }}
+    .ctrl-select {{
+      height: 30px; padding: 0 8px; border: 1px solid var(--line); border-radius: 5px;
+      background: var(--bg); font-size: 0.82rem; color: var(--ink);
+    }}
+    .toggle-btn {{
+      height: 28px; padding: 0 9px; border: 1px solid var(--line); border-radius: 5px;
+      font-size: 0.8rem; color: var(--ink-2); background: var(--bg);
+    }}
+    .toggle-btn:hover {{ border-color: var(--line-strong); color: var(--ink); }}
+    .toggle-btn.active {{ background: var(--inv-bg); color: var(--inv-ink); border-color: var(--inv-bg); }}
+    .list-meta {{
+      margin-left: auto; font-size: 0.78rem; color: var(--ink-3);
+      display: inline-flex; align-items: center; gap: 8px;
+    }}
+    .text-link {{ color: var(--ink-2); text-decoration: underline; text-underline-offset: 2px; font-size: 0.78rem; }}
+    .text-link:hover {{ color: var(--ink); }}
+
+    .table-scroll {{ flex: 1; overflow-y: auto; }}
+    table.desk-table {{ width: 100%; border-collapse: collapse; }}
+    table.desk-table thead th {{
+      position: sticky; top: 0; z-index: 5;
+      background: var(--bg-subtle);
+      border-bottom: 1px solid var(--line);
+      padding: 7px 12px;
+      font-size: 0.78rem; font-weight: 500; color: var(--ink-2);
+      text-align: left; white-space: nowrap;
+    }}
+    table.desk-table thead th.num, table.desk-table tbody td.num {{ text-align: right; }}
+    table.desk-table tbody tr {{
+      border-bottom: 1px solid var(--line);
+      cursor: pointer;
+    }}
+    table.desk-table tbody tr:hover {{ background: var(--bg-hover); }}
+    table.desk-table tbody tr.selected {{
+      background: var(--bg-selected);
+      box-shadow: inset 2px 0 0 var(--ink);
+    }}
+    table.desk-table tbody td {{
+      padding: 9px 12px; vertical-align: middle; white-space: nowrap;
+    }}
+
+    .cell-main {{ font-weight: 600; font-size: 0.9rem; color: var(--ink); }}
+    .cell-sub {{ font-size: 0.78rem; color: var(--ink-2); margin-top: 1px; }}
+    .tag-outline {{
+      display: inline-block; padding: 0 5px; margin-left: 5px;
+      border: 1px solid var(--line-strong); border-radius: 3px;
+      font-size: 0.71rem; font-weight: 500; color: var(--ink-2); vertical-align: middle;
+    }}
+    .tag-warn {{ border-color: var(--neg); color: var(--neg); }}
+
+    /* Right Pane: Pinned Inspector */
+    .detail-pane {{
+      height: 100%; overflow-y: auto;
+      background: var(--bg);
       display: flex; flex-direction: column;
     }}
-    .drawer.open {{ transform: translateX(0); }}
+    .detail-mobile-back {{
+      display: none; padding: 10px 16px; border-bottom: 1px solid var(--line);
+      font-size: 0.86rem; font-weight: 500; color: var(--ink); text-align: left;
+    }}
+    .detail-inner {{ padding: 18px 20px 28px; display: flex; flex-direction: column; gap: 20px; }}
 
-    .drawer-head {{
-      padding: 18px 22px; border-bottom: 1px solid var(--border);
-      display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;
-      flex-shrink: 0;
+    .det-head {{
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+      padding-bottom: 14px; border-bottom: 1px solid var(--line);
     }}
-    .drawer-title {{ font-family: var(--font-display); font-size: 1.28rem; font-weight: 700; display: flex; align-items: center; gap: 8px; }}
-    .drawer-body {{ padding: 18px 22px 28px; overflow-y: auto; display: flex; flex-direction: column; gap: 18px; }}
-    .drawer-foot {{
-      padding: 14px 22px; border-top: 1px solid var(--border);
-      display: flex; gap: 10px; flex-shrink: 0; background: var(--surface);
+    .det-sym {{ font-size: 1.25rem; font-weight: 600; letter-spacing: -0.02em; }}
+    .det-sub {{ font-size: 0.84rem; color: var(--ink-2); margin-top: 2px; display: flex; gap: 10px; flex-wrap: wrap; }}
+    .det-actions {{ display: flex; gap: 6px; flex-shrink: 0; }}
+    .btn-flat {{
+      height: 30px; padding: 0 11px; border-radius: 5px;
+      border: 1px solid var(--line-strong); background: var(--bg); color: var(--ink);
+      font-size: 0.82rem; font-weight: 500; display: inline-flex; align-items: center;
     }}
-    .btn {{
-      height: 38px; padding: 0 15px; border-radius: 9px;
-      border: 1px solid var(--border); background: var(--surface);
-      color: var(--ink); font-size: 0.84rem; font-weight: 600;
-      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-      flex: 1; transition: all 0.14s;
+    .btn-flat:hover {{ background: var(--bg-hover); }}
+    .btn-primary {{
+      background: var(--inv-bg); color: var(--inv-ink); border-color: var(--inv-bg);
     }}
-    .btn:hover {{ border-color: var(--border-strong); background: var(--surface-subtle); }}
-    .btn-brand {{ background: var(--brand); color: #ffffff; border-color: var(--brand); }}
-    .btn-brand:hover {{ background: var(--brand-hover); border-color: var(--brand-hover); }}
-    .close-btn {{
-      width: 34px; height: 34px; border-radius: 8px;
-      border: 1px solid var(--border); background: var(--bg); color: var(--ink-2);
-      display: grid; place-items: center; flex-shrink: 0;
-    }}
-    .close-btn:hover {{ color: var(--ink); border-color: var(--border-strong); }}
+    .btn-primary:hover {{ opacity: 0.88; background: var(--inv-bg); }}
 
-    .block {{ display: flex; flex-direction: column; gap: 10px; }}
-    .block-title {{
-      font-family: var(--font-display); font-size: 0.84rem; font-weight: 700; color: var(--ink);
-      display: flex; justify-content: space-between; align-items: center;
-    }}
-
-    /* Price Ladder */
-    .ladder {{
-      background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-md);
-      padding: 14px 16px;
-    }}
-    .ladder-bar-wrap {{ position: relative; height: 48px; margin: 6px 0 8px; }}
-    .ladder-rail {{ position: absolute; left: 0; right: 0; top: 22px; height: 5px; background: var(--border); border-radius: 99px; }}
-    .ladder-risk {{ position: absolute; top: 22px; height: 5px; background: var(--short); opacity: 0.72; }}
-    .ladder-reward {{ position: absolute; top: 22px; height: 5px; background: var(--long); opacity: 0.78; }}
-    .ladder-pin {{ position: absolute; top: 19px; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; }}
-    .ladder-dot {{ width: 11px; height: 11px; border-radius: 50%; border: 2px solid var(--surface); }}
-    .ladder-lbl {{ position: absolute; font-family: var(--font-mono); font-size: 0.69rem; font-weight: 600; white-space: nowrap; }}
-    .ladder-lbl.above {{ bottom: 14px; }}
-    .ladder-lbl.below {{ top: 14px; }}
-
-    .price-2x2 {{ display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-top: 10px; }}
-    .p-tile {{
-      background: var(--surface); border: 1px solid var(--border); border-radius: 9px;
-      padding: 9px 11px;
-    }}
-    .p-tile-k {{ font-size: 0.72rem; color: var(--ink-3); }}
-    .p-tile-v {{ font-family: var(--font-mono); font-size: 0.88rem; font-weight: 600; margin-top: 2px; }}
-
-    /* Safety & Micro Callouts */
-    .callout {{
-      padding: 10px 13px; border-radius: 10px; font-size: 0.81rem;
+    .notice {{
+      padding: 9px 12px; font-size: 0.82rem;
+      border-left: 2px solid var(--ink); background: var(--info-bg);
       display: flex; align-items: center; justify-content: space-between; gap: 10px;
-      border: 1px solid var(--border); background: var(--bg);
     }}
-    .callout.safe {{ background: var(--long-soft); border-color: var(--long-border); color: var(--long); }}
-    .callout.tight {{ background: var(--warn-soft); border-color: var(--warn-border); color: var(--warn); }}
-    .callout.rekt {{ background: var(--short-soft); border-color: var(--short-border); color: var(--short); }}
-    .apply-pill {{
-      border: 1px solid var(--brand-border); background: var(--surface); color: var(--brand);
-      border-radius: 7px; padding: 4px 9px; font-size: 0.74rem; font-weight: 600; white-space: nowrap;
-    }}
-    .apply-pill:hover {{ background: var(--brand); color: #fff; }}
+    .notice.danger {{ border-left-color: var(--neg); background: var(--neg-bg); color: var(--neg); }}
+    .notice.caution {{ border-left-color: var(--warn); background: var(--warn-bg); color: var(--warn); }}
 
-    /* Full TA Meters & Grid */
-    .ta-bars {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }}
-    .ta-bar-card {{
-      background: var(--bg); border: 1px solid var(--border); border-radius: 9px;
-      padding: 8px 10px; text-align: center;
+    .sec-head {{
+      font-size: 0.84rem; font-weight: 600; color: var(--ink);
+      display: flex; justify-content: space-between; align-items: baseline;
+      margin-bottom: 8px;
     }}
-    .ta-bar-k {{ font-size: 0.71rem; color: var(--ink-3); }}
-    .ta-bar-v {{ font-family: var(--font-display); font-size: 1rem; font-weight: 700; margin-top: 1px; }}
-    .ta-cells {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }}
-    .ta-cell {{
-      background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
-      padding: 6px 9px; font-size: 0.75rem; display: flex; justify-content: space-between; gap: 4px;
-    }}
-    .ta-cell span:first-child {{ color: var(--ink-3); }}
-    .kv-2col {{ display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px 14px; font-size: 0.81rem; }}
-    .kv-row {{ display: flex; justify-content: space-between; gap: 8px; }}
-    .kv-row span:first-child {{ color: var(--ink-3); }}
-    .tags-wrap {{ display: flex; flex-wrap: wrap; gap: 6px; }}
+    .sec-head span:last-child {{ font-size: 0.78rem; font-weight: 400; color: var(--ink-2); }}
 
-    .tier-table {{ width: 100%; border-collapse: collapse; font-size: 0.78rem; }}
-    .tier-table th {{ padding: 7px 8px; background: var(--bg); color: var(--ink-3); font-size: 0.71rem; text-align: right; }}
-    .tier-table th:first-child, .tier-table td:first-child {{ text-align: left; }}
-    .tier-table td {{ padding: 7px 8px; border-bottom: 1px solid var(--border); text-align: right; font-family: var(--font-mono); cursor: pointer; }}
-    .tier-table tr:last-child td {{ border-bottom: none; }}
+    /* Razor-Sharp Proportional Price Track */
+    .track-wrap {{ position: relative; height: 42px; margin: 6px 0 12px; }}
+    .track-rail {{ position: absolute; left: 0; right: 0; top: 20px; height: 2px; background: var(--line-strong); }}
+    .track-risk {{ position: absolute; top: 19px; height: 4px; background: var(--neg); }}
+    .track-reward {{ position: absolute; top: 19px; height: 4px; background: var(--pos); }}
+    .track-mark {{ position: absolute; top: 16px; transform: translateX(-50%); }}
+    .track-tick {{ width: 2px; height: 10px; background: var(--ink); margin: 0 auto; }}
+    .track-lbl {{ position: absolute; left: 50%; transform: translateX(-50%); font-size: 0.72rem; white-space: nowrap; }}
+    .track-lbl.top {{ bottom: 13px; }}
+    .track-lbl.bot {{ top: 13px; }}
 
-    .empty-box {{
-      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
-      padding: 48px 24px; text-align: center; color: var(--ink-2);
+    /* Key-Value Ledger */
+    .ledger {{ border-top: 1px solid var(--line); }}
+    .ledger-row {{
+      display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
+      padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 0.85rem;
     }}
-    .empty-box p {{ margin-bottom: 14px; }}
+    .ledger-row .k {{ color: var(--ink-2); }}
+    .ledger-row .v {{ font-weight: 500; text-align: right; }}
+
+    .ledger-2col {{
+      display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px;
+      border-top: 1px solid var(--line);
+    }}
+
+    /* Compact Tier Table */
+    table.mini-table {{ width: 100%; border-collapse: collapse; font-size: 0.81rem; border-top: 1px solid var(--line); }}
+    table.mini-table th {{
+      padding: 6px 6px; text-align: right; font-weight: 500; color: var(--ink-2);
+      border-bottom: 1px solid var(--line); font-size: 0.76rem;
+    }}
+    table.mini-table th:first-child, table.mini-table td:first-child {{ text-align: left; padding-left: 0; }}
+    table.mini-table th:last-child, table.mini-table td:last-child {{ padding-right: 0; }}
+    table.mini-table td {{ padding: 6px 6px; text-align: right; border-bottom: 1px solid var(--line); cursor: pointer; }}
+    table.mini-table tbody tr:hover {{ background: var(--bg-hover); }}
+    table.mini-table tbody tr.active-tier {{ background: var(--bg-selected); font-weight: 600; }}
+
+    .reason-list {{
+      list-style: none; display: flex; flex-direction: column; gap: 4px;
+      font-size: 0.82rem; color: var(--ink-2); padding-top: 4px;
+    }}
+    .reason-list li::before {{ content: "– "; color: var(--ink-3); }}
+
+    /* Full-Page Views (Backtests & Polymarket) */
+    .page-sheet {{ max-width: 1180px; margin: 0 auto; padding: 24px 20px 56px; }}
+    .sheet-title {{ font-size: 1.2rem; font-weight: 600; letter-spacing: -0.02em; margin-bottom: 4px; }}
+    .sheet-sub {{ font-size: 0.86rem; color: var(--ink-2); margin-bottom: 20px; }}
+    .charts-2col {{ display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-bottom: 28px; }}
+    .chart-wrap {{ border-top: 1px solid var(--line); padding-top: 12px; }}
+    .chart-box {{ height: 220px; position: relative; margin-top: 8px; }}
+
+    .sheet-table-wrap {{ overflow-x: auto; margin-bottom: 28px; border-top: 1px solid var(--line); }}
+    table.sheet-table {{ width: 100%; border-collapse: collapse; font-size: 0.85rem; }}
+    table.sheet-table th {{
+      padding: 8px 10px; border-bottom: 1px solid var(--line-strong);
+      font-size: 0.78rem; font-weight: 500; color: var(--ink-2);
+      text-align: left; background: var(--bg-subtle); white-space: nowrap;
+    }}
+    table.sheet-table th.num, table.sheet-table td.num {{ text-align: right; }}
+    table.sheet-table td {{ padding: 9px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }}
+    table.sheet-table tbody tr:hover {{ background: var(--bg-hover); }}
+
+    .sheet-foot {{
+      margin-top: 28px; padding-top: 14px; border-top: 1px solid var(--line);
+      font-size: 0.78rem; color: var(--ink-3); display: flex; flex-wrap: wrap; gap: 14px;
+    }}
+    .sheet-foot a:hover {{ color: var(--ink); text-decoration: underline; }}
+
+    .empty-state {{ padding: 48px 20px; text-align: center; color: var(--ink-2); font-size: 0.9rem; }}
 
     .toast {{
-      position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); z-index: 120;
-      background: var(--ink); color: var(--surface);
-      padding: 9px 16px; border-radius: 99px; font-size: 0.82rem; font-weight: 600;
-      opacity: 0; pointer-events: none; transition: opacity 0.18s;
-      box-shadow: var(--shadow-md);
+      position: fixed; bottom: 18px; right: 20px; z-index: 90;
+      background: var(--inv-bg); color: var(--inv-ink);
+      padding: 7px 13px; border-radius: 5px; font-size: 0.82rem; font-weight: 500;
+      opacity: 0; pointer-events: none; transition: opacity 0.15s;
     }}
     .toast.show {{ opacity: 1; }}
 
-    @media (max-width: 1024px) {{
-      .shell {{ grid-template-columns: 1fr; }}
-      .sidebar {{
-        position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border);
-        padding: 14px 16px; gap: 14px;
+    @media (max-width: 960px) {{
+      .topbar {{ padding: 0 12px; }}
+      .btc-readout {{ display: none; }}
+      .desk-bar {{ padding: 0 12px; }}
+      .split-desk {{ grid-template-columns: 1fr; height: auto; min-height: 0; }}
+      .list-pane {{ border-right: none; height: auto; overflow: visible; }}
+      .detail-pane {{
+        position: fixed; inset: 0; z-index: 60;
+        transform: translateX(100%); transition: transform 0.2s ease;
       }}
-      .nav-list {{ flex-direction: row; overflow-x: auto; }}
-      .sidebar-foot {{ display: none; }}
-      .main {{ padding: 18px 16px 40px; }}
-      .charts-row {{ grid-template-columns: 1fr; }}
-    }}
-    @media (max-width: 720px) {{
-      .cards-grid {{ grid-template-columns: 1fr; }}
-      .ta-cells {{ grid-template-columns: repeat(2, 1fr); }}
+      .detail-pane.mobile-open {{ transform: translateX(0); }}
+      .detail-mobile-back {{ display: block; }}
+      .charts-2col {{ grid-template-columns: 1fr; }}
     }}
   </style>
 </head>
 <body>
-  <div class="shell">
-    <!-- Left Navigation & Live Budget Rail -->
-    <aside class="sidebar">
-      <div class="brand">
-        <div class="brand-left">
-          <div class="brand-logo" aria-hidden="true">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8"/><path d="M17 7h4v4"/></svg>
-          </div>
-          <div>
-            <div class="brand-name">Signal Studio</div>
-            <div class="brand-tag">Quant Screener</div>
-          </div>
-        </div>
-        <button class="icon-toggle" id="themeToggle" type="button" aria-label="Switch light or dark theme" title="Light / Dark mode">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="wordmark">Strategy Screener</div>
+      <nav class="nav-tabs" role="tablist">
+        <button class="nav-tab active" role="tab" aria-selected="true" data-view="signals" type="button">
+          Setups <span class="nav-count tnum" id="navCountSignals">0</span>
         </button>
-      </div>
-
-      <nav class="nav-list" role="tablist" aria-label="Views">
-        <button class="nav-item active" role="tab" aria-selected="true" data-view="signals" type="button">
-          <span class="nav-item-left">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
-            Trade Setups
-          </span>
-          <span class="nav-pill" id="navCountSignals">0</span>
+        <button class="nav-tab" role="tab" aria-selected="false" data-view="backtest" type="button">
+          Backtests <span class="nav-count tnum" id="navCountBt">0</span>
         </button>
-
-        <button class="nav-item" role="tab" aria-selected="false" data-view="backtest" type="button">
-          <span class="nav-item-left">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg>
-            Backtest Lab
-          </span>
-          <span class="nav-pill" id="navCountBt">0</span>
-        </button>
-
-        <button class="nav-item" role="tab" aria-selected="false" data-view="polymarket" type="button">
-          <span class="nav-item-left">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/><path d="M12 8v8"/></svg>
-            Polymarket
-          </span>
-          <span class="nav-pill" id="navCountPm">0</span>
+        <button class="nav-tab" role="tab" aria-selected="false" data-view="polymarket" type="button">
+          Polymarket <span class="nav-count tnum" id="navCountPm">0</span>
         </button>
       </nav>
-
-      <!-- Live Budget & Leverage Simulator -->
-      <div class="rail-box">
-        <div class="rail-title">
-          <span>Your Trade Budget</span>
-          <span class="mono" style="color:var(--brand)" id="railBudgetSummary">$5 · Auto</span>
-        </div>
-        <div class="rail-sub">Margin per trade (isolated)</div>
-        <div class="pill-grid-4" id="railMarginPresets">
-          <button type="button" class="mini-btn" data-m="2">$2</button>
-          <button type="button" class="mini-btn active" data-m="5">$5</button>
-          <button type="button" class="mini-btn" data-m="10">$10</button>
-          <button type="button" class="mini-btn" data-m="50">$50</button>
-        </div>
-        <label class="custom-input-row">
-          <span class="rail-sub">Custom $</span>
-          <input id="railMarginInput" type="number" min="1" max="1000000" step="0.5" value="5" aria-label="Margin per trade in USD" />
-        </label>
-
-        <div class="rail-sub" style="margin-top:2px">Leverage override (<span class="mono" id="railLevVal">Auto Safe</span>)</div>
-        <div class="pill-grid-3" id="railLevPresets">
-          <button type="button" class="mini-btn active" data-l="0">Auto</button>
-          <button type="button" class="mini-btn" data-l="5">5x</button>
-          <button type="button" class="mini-btn" data-l="10">10x</button>
-          <button type="button" class="mini-btn" data-l="20">20x</button>
-          <button type="button" class="mini-btn" data-l="50">50x</button>
-          <button type="button" class="mini-btn warn-btn" data-l="100">100x</button>
-        </div>
-        <input class="rail-slider" id="railLevSlider" type="range" min="0" max="100" step="1" value="0" aria-label="Leverage slider" />
-        <div class="rail-sub">Auto caps SL risk at &le;30% of margin.</div>
-      </div>
-
-      <div class="sidebar-foot">
-        <div id="railScanInfo">Updated every {update_min}m</div>
-        <div class="foot-links">
-          <a href="signals.json" target="_blank" rel="noopener">signals.json</a>
-          <a href="performance.json" target="_blank" rel="noopener">performance.json</a>
-          <a href="summary.json" target="_blank" rel="noopener">summary.json</a>
-          <a href="{repo_url}" target="_blank" rel="noopener">GitHub</a>
-        </div>
-      </div>
-    </aside>
-
-    <!-- Main Workspace -->
-    <main class="main">
-      <!-- VIEW 1: TRADE SETUPS FEED -->
-      <section class="view active" id="view-signals">
-        <div class="page-head">
-          <div>
-            <h1 class="page-title">Active Trade Setups</h1>
-            <p class="page-subtitle" id="heroSubtitle">Scanning live Binance pairs with 20+ technical indicators, Volume Profile, and Fibonacci zones.</p>
-          </div>
-          <div class="head-actions">
-            <div class="pulse-chip" id="regimeChip">
-              <span class="pulse-dot neutral" id="regimeDot"></span>
-              <span id="regimeText">Loading market...</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="lev-class-strip" id="levClassStrip" role="tablist" aria-label="Leverage analysis classes">
-          <button class="lev-tab active" data-cls="all" type="button">
-            <div class="lev-tab-top"><span class="lev-tab-name">All Classes</span><span class="lev-tab-cnt" id="cntClsAll">0</span></div>
-            <div class="lev-tab-sub">1h + 15m + 5m</div>
-          </button>
-          <button class="lev-tab" data-cls="swing_5x_15x" type="button">
-            <div class="lev-tab-top"><span class="lev-tab-name">5x–15x Swing</span><span class="lev-tab-cnt" id="cntClsSwing">0</span></div>
-            <div class="lev-tab-sub">1h · SL 1.5–3.5%</div>
-          </button>
-          <button class="lev-tab" data-cls="sniper_20x_35x" type="button">
-            <div class="lev-tab-top"><span class="lev-tab-name">20x–35x Sniper</span><span class="lev-tab-cnt" id="cntClsSniper">0</span></div>
-            <div class="lev-tab-sub">15m · SL 0.7–1.8%</div>
-          </button>
-          <button class="lev-tab" data-cls="scalp_50x" type="button">
-            <div class="lev-tab-top"><span class="lev-tab-name">50x Scalp</span><span class="lev-tab-cnt" id="cntCls50">0</span></div>
-            <div class="lev-tab-sub">5m · SL 0.50–0.95%</div>
-          </button>
-          <button class="lev-tab danger-tab" data-cls="ultra_100x" type="button">
-            <div class="lev-tab-top"><span class="lev-tab-name">100x Limit Zone</span><span class="lev-tab-cnt" id="cntCls100">0</span></div>
-            <div class="lev-tab-sub">5m Limit · SL 0.25–0.38%</div>
-          </button>
-        </div>
-
-        <div class="filter-panel">
-          <div class="filter-row">
-            <div class="search-wrap">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-              <input id="searchInput" type="text" placeholder="Search coin, strategy, or pattern (press /)..." aria-label="Search setups" />
-            </div>
-
-            <div class="seg" role="group" aria-label="Direction">
-              <button class="active" data-dir="all" type="button">All</button>
-              <button data-dir="long" type="button">Long</button>
-              <button data-dir="short" type="button">Short</button>
-            </div>
-
-            <select class="select-clean" id="strategyFilter" aria-label="Filter strategy">
-              <option value="all">All strategies</option>
-            </select>
-
-            <select class="select-clean" id="sortSelect" aria-label="Sort setups">
-              <option value="confidence">Sort: Confidence</option>
-              <option value="rr">Sort: Risk / Reward</option>
-              <option value="ta_score">Sort: TA Score</option>
-              <option value="tp_usd">Sort: Net TP ($)</option>
-              <option value="bt_wr">Sort: Backtest WR</option>
-            </select>
-          </div>
-
-          <div class="filter-row">
-            <button class="chip" id="microChip" type="button">Entry &lt;$10</button>
-            <button class="chip" id="sniperChip" type="button">15m Sniper</button>
-            <button class="chip green" id="safeChip" type="button">Safe SL &lt; Liq</button>
-            <button class="chip" id="posBtChip" type="button">Positive backtest</button>
-            <button class="chip" id="confChip" type="button">2x+ Confluence</button>
-            <button class="chip" id="mtfChip" type="button">MTF aligned</button>
-            <div class="results-meta">
-              <span id="resultsCount">0 setups</span>
-              <button class="clear-btn" id="clearFiltersBtn" type="button">Reset</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="cards-grid" id="cardsGrid"></div>
-      </section>
-
-      <!-- VIEW 2: BACKTEST LAB -->
-      <section class="view" id="view-backtest">
-        <div class="page-head">
-          <div>
-            <h1 class="page-title">Backtest &amp; Leverage Lab</h1>
-            <p class="page-subtitle">Walk-forward validation on real historical Binance candles with 0.08% fee modeling and 0.9R breakeven protection.</p>
-          </div>
-        </div>
-
-        <div class="charts-row">
-          <div class="panel" style="margin-bottom:0">
-            <div class="panel-head">
-              <h2>Win Rate &amp; Profit Factor</h2>
-              <span class="panel-sub">1x baseline per strategy</span>
-            </div>
-            <div class="chart-box"><canvas id="perfChart"></canvas></div>
-          </div>
-          <div class="panel" style="margin-bottom:0">
-            <div class="panel-head">
-              <h2>Current Directional Balance</h2>
-              <span class="panel-sub">Active Long vs Short setups</span>
-            </div>
-            <div class="chart-box"><canvas id="signalsChart"></canvas></div>
-          </div>
-        </div>
-
-        <div class="panel">
-          <div class="panel-head">
-            <h2>Walk-Forward Strategy Scorecard</h2>
-            <span class="panel-sub">Averaged across top 40 liquid pairs (30 pairs on 15m Sniper)</span>
-          </div>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Strategy</th>
-                  <th>TF</th>
-                  <th class="num">Coins</th>
-                  <th class="num">Trades</th>
-                  <th class="num">Win Rate</th>
-                  <th class="num">Expectancy</th>
-                  <th class="num">Profit Factor</th>
-                  <th class="num">Max DD</th>
-                </tr>
-              </thead>
-              <tbody id="btTbody"></tbody>
-            </table>
-          </div>
-        </div>
-
-        <div class="panel">
-          <div class="panel-head">
-            <h2>High-Leverage Liquidation Stress Test</h2>
-            <span class="panel-sub">Isolated 5% equity/trade with intra-candle MAE liquidation check</span>
-          </div>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Strategy</th>
-                  <th>TF</th>
-                  <th class="num">5x Ret / Liqs</th>
-                  <th class="num">10x Ret / Liqs</th>
-                  <th class="num">20x Ret / Liqs</th>
-                  <th class="num">50x Ret / Liqs</th>
-                  <th class="num">100x Ret / Liqs</th>
-                  <th class="num">50x / 100x Surv</th>
-                </tr>
-              </thead>
-              <tbody id="levBtTbody"></tbody>
-            </table>
-          </div>
-        </div>
-      </section>
-
-      <!-- VIEW 3: POLYMARKET -->
-      <section class="view" id="view-polymarket">
-        <div class="page-head">
-          <div>
-            <h1 class="page-title">Polymarket Mispricing</h1>
-            <p class="page-subtitle">Scans active binary prediction markets where YES + NO probability sum diverges from 1.00 by &ge; 1.5%.</p>
-          </div>
-        </div>
-        <div class="panel">
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Market</th>
-                  <th>Outcomes</th>
-                  <th class="num">Sum</th>
-                  <th class="num">Edge</th>
-                  <th>Action</th>
-                  <th class="num">24h Vol</th>
-                  <th class="num">Liquidity</th>
-                </tr>
-              </thead>
-              <tbody id="pmTbody"></tbody>
-            </table>
-          </div>
-        </div>
-      </section>
-    </main>
-  </div>
-
-  <!-- Slide-Over Trade Blueprint Drawer -->
-  <div class="drawer-backdrop" id="drawerBackdrop"></div>
-  <aside class="drawer" id="blueprintDrawer" role="dialog" aria-modal="true" aria-label="Trade blueprint">
-    <div class="drawer-head">
-      <div>
-        <div class="drawer-title" id="drawerTitle">Trade Blueprint</div>
-        <div class="card-sub" id="drawerSub"></div>
-      </div>
-      <button class="close-btn" id="closeDrawerBtn" type="button" aria-label="Close panel">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M18 6 6 18M6 6l12 12"/></svg>
-      </button>
     </div>
-    <div class="drawer-body" id="drawerBody"></div>
-    <div class="drawer-foot">
-      <a class="btn" id="drawerTvLink" href="#" target="_blank" rel="noopener">Open TradingView ↗</a>
-      <button class="btn btn-brand" id="drawerCopyBtn" type="button">Copy Trade Plan</button>
+    <div class="topbar-right">
+      <div class="btc-readout tnum" id="btcReadout">Loading...</div>
+      <span class="faint tnum" id="scanTimestamp"></span>
+      <button class="theme-btn" id="themeToggle" type="button">Dark</button>
     </div>
-  </aside>
+  </header>
+
+  <!-- VIEW 1: SETUPS SPLIT DESK -->
+  <section class="view active" id="view-signals">
+    <div class="desk-bar">
+      <div class="lev-tabs" id="levClassStrip" role="tablist" aria-label="Leverage analysis classes">
+        <button class="lev-tab active" data-cls="all" type="button">All <span class="cnt tnum" id="cntClsAll">0</span></button>
+        <button class="lev-tab" data-cls="swing_5x_15x" type="button">5x–15x Swing <span class="sl-hint">1h</span> <span class="cnt tnum" id="cntClsSwing">0</span></button>
+        <button class="lev-tab" data-cls="sniper_20x_35x" type="button">20x–35x Sniper <span class="sl-hint">15m</span> <span class="cnt tnum" id="cntClsSniper">0</span></button>
+        <button class="lev-tab" data-cls="scalp_50x" type="button">50x Scalp <span class="sl-hint">5m</span> <span class="cnt tnum" id="cntCls50">0</span></button>
+        <button class="lev-tab" data-cls="ultra_100x" type="button">100x Limit <span class="sl-hint">5m</span> <span class="cnt tnum" id="cntCls100">0</span></button>
+      </div>
+
+      <div class="sizing-bar">
+        <div class="sz-group">
+          <span class="sz-label">Margin</span>
+          <div class="seg-inline" id="marginPresets">
+            <button type="button" data-m="2">$2</button>
+            <button type="button" class="active" data-m="5">$5</button>
+            <button type="button" data-m="10">$10</button>
+            <button type="button" data-m="50">$50</button>
+          </div>
+          <input class="num-input tnum" id="marginInput" type="number" min="1" max="1000000" step="0.5" value="5" aria-label="Margin in USD" />
+        </div>
+
+        <div class="sz-group">
+          <span class="sz-label">Leverage</span>
+          <div class="seg-inline" id="levPresets">
+            <button type="button" class="active" data-l="0">Auto</button>
+            <button type="button" data-l="5">5x</button>
+            <button type="button" data-l="10">10x</button>
+            <button type="button" data-l="20">20x</button>
+            <button type="button" data-l="50">50x</button>
+            <button type="button" data-l="100">100x</button>
+          </div>
+          <input class="lev-range" id="levSlider" type="range" min="0" max="100" step="1" value="0" aria-label="Leverage slider" />
+          <span class="tnum" id="levReadout" style="min-width:34px;font-weight:500">Auto</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="split-desk">
+      <!-- Left List -->
+      <div class="list-pane">
+        <div class="filter-strip">
+          <input class="search-input" id="searchInput" type="text" placeholder="Filter pair, strategy, or pattern (/)" aria-label="Filter setups" />
+          <div class="seg-inline" id="dirSeg">
+            <button type="button" class="active" data-dir="all">All</button>
+            <button type="button" data-dir="long">Long</button>
+            <button type="button" data-dir="short">Short</button>
+          </div>
+          <select class="ctrl-select" id="strategyFilter" aria-label="Strategy">
+            <option value="all">All strategies</option>
+          </select>
+          <select class="ctrl-select" id="sortSelect" aria-label="Sort by">
+            <option value="confidence">Confidence</option>
+            <option value="rr">Risk / Reward</option>
+            <option value="ta_score">TA score</option>
+            <option value="tp_usd">Net TP ($)</option>
+            <option value="bt_wr">Backtest WR</option>
+          </select>
+          <button class="toggle-btn" id="microChip" type="button">&lt;$10 entry</button>
+          <button class="toggle-btn" id="safeChip" type="button">SL &lt; Liq</button>
+          <button class="toggle-btn" id="posBtChip" type="button">Pos. backtest</button>
+          <button class="toggle-btn" id="confChip" type="button">2x+ conf.</button>
+          <div class="list-meta tnum">
+            <span id="resultsCount">0</span>
+            <button class="text-link" id="clearFiltersBtn" type="button">Reset</button>
+          </div>
+        </div>
+
+        <div class="table-scroll">
+          <table class="desk-table">
+            <thead>
+              <tr>
+                <th>Pair</th>
+                <th>Setup</th>
+                <th class="num">Entry</th>
+                <th class="num">SL / TP</th>
+                <th class="num">Net PnL</th>
+                <th class="num">Status</th>
+              </tr>
+            </thead>
+            <tbody id="signalsTbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Right Pinned Inspector -->
+      <aside class="detail-pane" id="detailPane" aria-label="Selected setup details">
+        <button class="detail-mobile-back" id="mobileBackBtn" type="button">Back to setups</button>
+        <div class="detail-inner" id="detailBody">
+          <div class="empty-state">Select a setup on the left to inspect levels, sizing, and technicals.</div>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- VIEW 2: BACKTESTS -->
+  <section class="view" id="view-backtest">
+    <div class="page-sheet">
+      <h1 class="sheet-title">Walk-forward backtests</h1>
+      <p class="sheet-sub">Historical Binance candles with 0.08% fee modeling, 0.9R breakeven lock, and intra-candle MAE liquidation simulation.</p>
+
+      <div class="charts-2col">
+        <div class="chart-wrap">
+          <div class="sec-head"><span>Win rate and profit factor</span><span>1x baseline</span></div>
+          <div class="chart-box"><canvas id="perfChart"></canvas></div>
+        </div>
+        <div class="chart-wrap">
+          <div class="sec-head"><span>Active setups by direction</span><span>Current scan</span></div>
+          <div class="chart-box"><canvas id="signalsChart"></canvas></div>
+        </div>
+      </div>
+
+      <div class="sec-head"><span>Strategy scorecard</span><span>Top 40 pairs (1h), 30 (15m), 25 (5m)</span></div>
+      <div class="sheet-table-wrap">
+        <table class="sheet-table">
+          <thead>
+            <tr>
+              <th>Strategy</th>
+              <th>TF</th>
+              <th class="num">Coins</th>
+              <th class="num">Trades</th>
+              <th class="num">Win rate</th>
+              <th class="num">Expectancy</th>
+              <th class="num">Profit factor</th>
+              <th class="num">Max DD</th>
+            </tr>
+          </thead>
+          <tbody id="btTbody"></tbody>
+        </table>
+      </div>
+
+      <div class="sec-head"><span>Liquidation stress test (5x to 100x)</span><span>Isolated 5% equity per trade</span></div>
+      <div class="sheet-table-wrap">
+        <table class="sheet-table">
+          <thead>
+            <tr>
+              <th>Strategy</th>
+              <th>TF</th>
+              <th class="num">5x ret / liq</th>
+              <th class="num">10x ret / liq</th>
+              <th class="num">20x ret / liq</th>
+              <th class="num">50x ret / liq</th>
+              <th class="num">100x ret / liq</th>
+              <th class="num">50x / 100x surv.</th>
+            </tr>
+          </thead>
+          <tbody id="levBtTbody"></tbody>
+        </table>
+      </div>
+
+      <div class="sheet-foot">
+        <a href="signals.json" target="_blank" rel="noopener">signals.json</a>
+        <a href="performance.json" target="_blank" rel="noopener">performance.json</a>
+        <a href="summary.json" target="_blank" rel="noopener">summary.json</a>
+        <a href="{repo_url}" target="_blank" rel="noopener">Repository</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- VIEW 3: POLYMARKET -->
+  <section class="view" id="view-polymarket">
+    <div class="page-sheet">
+      <h1 class="sheet-title">Polymarket mispricing</h1>
+      <p class="sheet-sub">Binary markets where YES + NO diverges from 1.00 by at least 1.5%.</p>
+      <div class="sheet-table-wrap">
+        <table class="sheet-table">
+          <thead>
+            <tr>
+              <th>Market</th>
+              <th>Prices</th>
+              <th class="num">Sum</th>
+              <th class="num">Edge</th>
+              <th>Action</th>
+              <th class="num">24h vol</th>
+              <th class="num">Liquidity</th>
+            </tr>
+          </thead>
+          <tbody id="pmTbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
@@ -1063,14 +781,22 @@ def generate_html(payload: Dict) -> str:
       strategy: "all",
       sortBy: "confidence",
       microOnly: false,
-      sniperOnly: false,
       safeOnly: false,
       posBtOnly: false,
       confOnly: false,
-      mtfOnly: false,
       simMargin: 5,
-      simLev: 0, // 0 = Auto Safe (native per leverage class)
-      openKey: null
+      simLev: 0,
+      selectedKey: null
+    }};
+
+    let visibleSignals = [];
+    let chartInstances = [];
+
+    const CLASS_META = {{
+      swing_5x_15x: {{ label: "5x–15x Swing (1h)", shortLabel: "5x–15x", maxNative: 20 }},
+      sniper_20x_35x: {{ label: "20x–35x Sniper (15m)", shortLabel: "20x–35x", maxNative: 35 }},
+      scalp_50x: {{ label: "50x Scalp (5m)", shortLabel: "50x", maxNative: 50 }},
+      ultra_100x: {{ label: "100x Limit (5m)", shortLabel: "100x", maxNative: 100 }}
     }};
 
     function getLevClass(s) {{
@@ -1081,16 +807,6 @@ def generate_html(payload: Dict) -> str:
       if (s.strategy === "high_lev_sniper") return "sniper_20x_35x";
       return "swing_5x_15x";
     }}
-
-    const CLASS_META = {{
-      swing_5x_15x: {{ label: "5x–15x Swing (1h)", maxNative: 20, defaultSim: 0 }},
-      sniper_20x_35x: {{ label: "20x–35x Sniper (15m)", maxNative: 35, defaultSim: 25 }},
-      scalp_50x: {{ label: "50x Scalp (5m)", maxNative: 50, defaultSim: 50 }},
-      ultra_100x: {{ label: "100x Limit (5m)", maxNative: 100, defaultSim: 100 }}
-    }};
-
-    let visibleSignals = [];
-    let chartInstances = [];
 
     function sigKey(s) {{ return `${{s.symbol}}|${{s.strategy}}|${{s.direction}}`; }}
     function esc(v) {{
@@ -1120,7 +836,7 @@ def generate_html(payload: Dict) -> str:
       el.textContent = msg;
       el.classList.add("show");
       clearTimeout(window.__t);
-      window.__t = setTimeout(() => el.classList.remove("show"), 2000);
+      window.__t = setTimeout(() => el.classList.remove("show"), 1800);
     }}
 
     function computeSim(s, overrideLev, marginUsd) {{
@@ -1166,19 +882,19 @@ def generate_html(payload: Dict) -> str:
         notional, minNotional, meetsMinOrder, feeUsd, feeRtPct: feeRt * 100,
         netTpUsd, netSlUsd, tpRoiPct, slRiskPct,
         slDistPct: slDist * 100, tpDistPct: tpDist * 100,
-        levClass, clsLabel: clsInfo.label, isMismatch
+        levClass, clsLabel: clsInfo.label, clsShort: clsInfo.shortLabel, isMismatch
       }};
     }}
 
-    function renderChrome() {{
+    function renderTopChrome() {{
       const reg = DATA.market_regime || {{}};
-      const label = reg.regime || "Unknown";
-      const dot = document.getElementById("regimeDot");
-      dot.className = "pulse-dot " + (label.includes("BULL") ? "bull" : label.includes("BEAR") ? "bear" : "neutral");
       const chg = Number(reg.btc_24h_pct || 0);
-      document.getElementById("regimeText").innerHTML = reg.btc_price
-        ? `<strong>BTC</strong> <span class="mono">$${{Number(reg.btc_price).toLocaleString("en-US", {{ maximumFractionDigits: 0 }})}}</span> <span class="mono ${{chg >= 0 ? "pos" : "neg"}}">${{chg >= 0 ? "+" : ""}}${{chg.toFixed(1)}}%</span> &middot; ${{esc(label)}}`
-        : esc(label);
+      document.getElementById("btcReadout").innerHTML = reg.btc_price
+        ? `<span>BTC</span> <strong>$${{Number(reg.btc_price).toLocaleString("en-US", {{ maximumFractionDigits: 0 }})}}</strong> <span class="${{chg >= 0 ? "pos" : "neg"}}">${{chg >= 0 ? "+" : ""}}${{chg.toFixed(1)}}%</span> <span class="faint">${{esc(reg.regime || "")}}</span>`
+        : esc(reg.regime || "");
+
+      const ts = DATA.timestamp ? new Date(DATA.timestamp) : new Date();
+      document.getElementById("scanTimestamp").textContent = ts.toISOString().slice(11, 16) + " UTC";
 
       document.getElementById("navCountSignals").textContent = cryptoSignals.length;
       document.getElementById("navCountBt").textContent = Object.keys(DATA.strategy_summary || {{}}).length;
@@ -1189,27 +905,18 @@ def generate_html(payload: Dict) -> str:
       document.getElementById("cntClsSniper").textContent = cryptoSignals.filter(s => getLevClass(s) === "sniper_20x_35x").length;
       document.getElementById("cntCls50").textContent = cryptoSignals.filter(s => getLevClass(s) === "scalp_50x").length;
       document.getElementById("cntCls100").textContent = cryptoSignals.filter(s => getLevClass(s) === "ultra_100x").length;
-
-      const ts = DATA.timestamp ? new Date(DATA.timestamp) : new Date();
-      const updated = ts.toISOString().replace("T", " ").slice(0, 16) + " UTC";
-      document.getElementById("railScanInfo").textContent = `Updated ${{updated}}`;
-      const microCount = cryptoSignals.filter(s => s.metadata?.futures?.micro_plan?.eligible_under_10).length;
-      document.getElementById("heroSubtitle").textContent =
-        `Scanned ${{DATA.discovered_count || 0}} pairs + ${{DATA.live_futures_count || 0}} live perp feeds · ${{microCount}} setups ready for <$10 entry.`;
     }}
 
-    function syncBudgetRail() {{
-      document.getElementById("railBudgetSummary").textContent =
-        `$${{state.simMargin}} · ${{state.simLev === 0 ? "Auto" : state.simLev + "x"}}`;
-      document.getElementById("railLevVal").textContent = state.simLev === 0 ? "Auto Safe" : state.simLev + "x";
-      document.getElementById("railLevSlider").value = state.simLev;
-      const mIn = document.getElementById("railMarginInput");
+    function syncSizingBar() {{
+      const mIn = document.getElementById("marginInput");
       if (document.activeElement !== mIn) mIn.value = state.simMargin;
+      document.getElementById("levSlider").value = state.simLev;
+      document.getElementById("levReadout").textContent = state.simLev === 0 ? "Auto" : state.simLev + "x";
 
-      document.querySelectorAll("#railMarginPresets .mini-btn").forEach(b => {{
+      document.querySelectorAll("#marginPresets button").forEach(b => {{
         b.classList.toggle("active", Number(b.dataset.m) === state.simMargin);
       }});
-      document.querySelectorAll("#railLevPresets .mini-btn").forEach(b => {{
+      document.querySelectorAll("#levPresets button").forEach(b => {{
         b.classList.toggle("active", Number(b.dataset.l) === state.simLev);
       }});
     }}
@@ -1224,17 +931,15 @@ def generate_html(payload: Dict) -> str:
       }});
     }}
 
-    function renderCards() {{
+    function renderList() {{
       const q = state.search.trim().toLowerCase();
       let list = cryptoSignals.filter(s => {{
         if (state.levClass !== "all" && getLevClass(s) !== state.levClass) return false;
         if (state.direction !== "all" && s.direction !== state.direction) return false;
         if (state.strategy !== "all" && s.strategy !== state.strategy) return false;
         if (state.microOnly && !s.metadata?.futures?.micro_plan?.eligible_under_10) return false;
-        if (state.sniperOnly && !["high_lev_sniper", "scalp_50x", "ultra_100x"].includes(s.strategy)) return false;
         if (state.posBtOnly && !s.metadata?.positive_backtest) return false;
         if (state.confOnly && ((s.metadata?.confluence?.count) || 1) < 2) return false;
-        if (state.mtfOnly && !String(s.metadata?.mtf?.alignment || "").startsWith("aligned")) return false;
         if (state.safeOnly && !computeSim(s, state.simLev, state.simMargin).slBeforeLiq) return false;
         if (q) {{
           const hay = `${{s.symbol}} ${{s.strategy}} ${{s.metadata?.timeframe || ""}} ${{(s.metadata?.reasons || []).join(" ")}} ${{s.metadata?.full_ta?.rating || ""}}`.toLowerCase();
@@ -1246,9 +951,7 @@ def generate_html(payload: Dict) -> str:
       list.sort((a, b) => {{
         if (state.sortBy === "rr") return Number(b.risk_reward || 0) - Number(a.risk_reward || 0);
         if (state.sortBy === "ta_score") {{
-          const sa = Math.abs(Number(a.metadata?.full_ta?.score ?? 50) - 50);
-          const sb = Math.abs(Number(b.metadata?.full_ta?.score ?? 50) - 50);
-          return sb - sa;
+          return Math.abs(Number(b.metadata?.full_ta?.score ?? 50) - 50) - Math.abs(Number(a.metadata?.full_ta?.score ?? 50) - 50);
         }}
         if (state.sortBy === "tp_usd") {{
           return computeSim(b, state.simLev, state.simMargin).netTpUsd - computeSim(a, state.simLev, state.simMargin).netTpUsd;
@@ -1260,172 +963,111 @@ def generate_html(payload: Dict) -> str:
       }});
 
       visibleSignals = list;
-      document.getElementById("resultsCount").textContent = `${{list.length}} of ${{cryptoSignals.length}} setups`;
-      const grid = document.getElementById("cardsGrid");
+      document.getElementById("resultsCount").textContent = `${{list.length}} / ${{cryptoSignals.length}}`;
+      const tbody = document.getElementById("signalsTbody");
 
       if (!list.length) {{
-        grid.innerHTML = `<div class="empty-box" style="grid-column:1/-1"><p>No trade setups match your current filters.</p><button class="btn" style="flex:none" type="button" onclick="resetFilters()">Reset filters</button></div>`;
+        tbody.innerHTML = `<tr><td colspan="6" class="empty-state">No setups match these filters. <button class="text-link" type="button" onclick="resetFilters()">Reset filters</button></td></tr>`;
+        state.selectedKey = null;
+        renderDetail();
         return;
       }}
 
-      grid.innerHTML = list.map((s, idx) => {{
+      if (!state.selectedKey || !list.some(s => sigKey(s) === state.selectedKey)) {{
+        state.selectedKey = sigKey(list[0]);
+      }}
+
+      tbody.innerHTML = list.map((s, idx) => {{
         const meta = s.metadata || {{}};
         const bt = meta.backtest || {{}};
-        const fta = meta.full_ta || null;
-        const conf = meta.confluence || {{ count: 1 }};
         const tf = meta.timeframe || "1h";
         const chg = Number(meta.change_24h_pct || 0);
-        const sim = computeSim(s, state.simLev, state.simMargin);
         const isLong = s.direction === "long";
-        const base = s.symbol.replace(/(USDT|USDC)$/, "");
-        const quote = s.symbol.endsWith("USDC") ? "USDC" : "USDT";
-
         const isLimit = (meta.entry_type || meta.futures?.entry_type) === "limit";
-        const limitDist = Number(meta.limit_distance_pct || 0);
-        const nowP = Number(meta.current_market_price || 0);
+        const sim = computeSim(s, state.simLev, state.simMargin);
+        const base = s.symbol.replace(/(USDT|USDC)$/, "");
+        const selected = sigKey(s) === state.selectedKey;
 
-        const taBadge = fta
-          ? `<span class="badge ${{fta.score >= 58 ? "b-long" : fta.score <= 42 ? "b-short" : "b-neutral"}} mono">TA ${{fta.score}}/100</span>`
-          : "";
-        const orderBadge = isLimit
-          ? `<span class="badge b-brand mono">LIMIT${{limitDist > 0 ? " " + limitDist.toFixed(2) + "%" : ""}}</span>`
-          : "";
-        const safetyBadge = sim.isMismatch
-          ? `<span class="badge b-short mono">MISMATCH · Built ${{esc(sim.clsLabel.split(" ")[0])}}</span>`
+        const statusCell = sim.isMismatch
+          ? `<div class="neg" style="font-weight:500">Mismatch</div><div class="cell-sub">Built ${{esc(sim.clsShort)}}</div>`
           : !sim.meetsMinOrder
-          ? `<span class="badge b-warn">Min $${{sim.minNotional}}</span>`
+          ? `<div class="warn" style="font-weight:500">Min $${{sim.minNotional}}</div><div class="cell-sub">${{sim.lev}}x ($${{sim.notional.toFixed(0)}})</div>`
           : sim.status === "safe"
-          ? `<span class="badge b-long mono">${{sim.lev}}x Safe</span>`
+          ? `<div class="pos" style="font-weight:500">${{sim.lev}}x safe</div><div class="cell-sub">${{Math.min(100, sim.slRiskPct).toFixed(0)}}% margin risk</div>`
           : sim.status === "tight"
-          ? `<span class="badge b-warn mono">${{sim.lev}}x Tight</span>`
-          : `<span class="badge b-short mono">${{sim.lev}}x Liq&lt;SL</span>`;
-
-        const btNote = bt.total_trades
-          ? `BT <strong class="mono">${{(Number(bt.win_rate || 0) * 100).toFixed(0)}}% WR</strong>`
-          : `New pair`;
+          ? `<div class="warn" style="font-weight:500">${{sim.lev}}x tight</div><div class="cell-sub">${{Math.min(100, sim.slRiskPct).toFixed(0)}}% margin risk</div>`
+          : `<div class="neg" style="font-weight:500">${{sim.lev}}x liq &lt; SL</div><div class="cell-sub">Reckless</div>`;
 
         return `
-          <article class="opp-card ${{sigKey(s) === state.openKey ? "selected" : ""}}" onclick="openBlueprint(${{idx}})" tabindex="0" onkeydown="if(event.key==='Enter')openBlueprint(${{idx}})">
-            <div class="card-top">
+          <tr class="${{selected ? "selected" : ""}}" onclick="selectRow(${{idx}}, true)">
+            <td>
+              <div class="cell-main">${{esc(base)}} <span class="faint" style="font-weight:400;font-size:.78rem">${{chg >= 0 ? "+" : ""}}${{chg.toFixed(1)}}%</span></div>
+              <div class="cell-sub">${{bt.total_trades ? (Number(bt.win_rate || 0) * 100).toFixed(0) + "% WR" : "No BT"}} ${{meta.full_ta ? " TA " + meta.full_ta.score : ""}}</div>
+            </td>
+            <td>
               <div>
-                <div class="coin-title">
-                  <span>${{esc(base)}}</span><span class="coin-quote">/${{quote}}</span>
-                  <span class="mono ${{chg >= 0 ? "pos" : "neg"}}" style="font-size:.78rem;font-weight:600">${{chg >= 0 ? "+" : ""}}${{chg.toFixed(1)}}%</span>
-                </div>
-                <div class="card-sub">
-                  <span>${{esc(fmtStrat(s.strategy))}}</span>
-                  <span class="mono">${{esc(tf)}}</span>
-                  ${{orderBadge}}
-                  ${{conf.count >= 2 ? `<span class="badge b-brand">${{conf.count}}x Confluence</span>` : ""}}
-                </div>
+                <span class="${{isLong ? "pos" : "neg"}}" style="font-weight:600">${{isLong ? "Long" : "Short"}}</span>
+                <span class="faint" style="margin-left:6px">${{esc(tf)}}</span>
+                ${{isLimit ? `<span class="tag-outline">Limit</span>` : ""}}
               </div>
-              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end">
-                <span class="badge ${{isLong ? "b-long" : "b-short"}}">${{isLong ? "Long" : "Short"}} &middot; ${{Number(s.risk_reward || 0).toFixed(1)}}:1</span>
-                ${{safetyBadge}}
-              </div>
-            </div>
-
-            <div class="card-levels">
-              <div>
-                <div class="lvl-k">${{isLimit ? `Limit Entry${{nowP ? " (Now " + fmtPrice(nowP) + ")" : ""}}` : "Entry"}}</div>
-                <div class="lvl-v">${{fmtPrice(s.entry_price)}}</div>
-              </div>
-              <div>
-                <div class="lvl-k">Stop Loss (-${{sim.slDistPct.toFixed(1)}}%)</div>
-                <div class="lvl-v neg">${{fmtPrice(s.stop_loss)}}</div>
-              </div>
-              <div>
-                <div class="lvl-k">Take Profit (+${{sim.tpDistPct.toFixed(1)}}%)</div>
-                <div class="lvl-v pos">${{fmtPrice(s.take_profit)}}</div>
-              </div>
-            </div>
-
-            <div class="payoff-row">
-              <div class="payoff-box gain">
-                <span class="payoff-k">Net TP on $${{state.simMargin}} margin</span>
-                <span class="payoff-v pos">${{sim.netTpUsd >= 0 ? "+" : ""}}$${{sim.netTpUsd.toFixed(2)}}</span>
-                <span class="payoff-sub">+${{sim.tpRoiPct.toFixed(0)}}% ROI &middot; $${{sim.notional.toFixed(0)}} size</span>
-              </div>
-              <div class="payoff-box risk">
-                <span class="payoff-k">Net SL (incl. fee)</span>
-                <span class="payoff-v neg">-$${{Math.abs(sim.netSlUsd).toFixed(2)}}</span>
-                <span class="payoff-sub">${{Math.min(100, sim.slRiskPct).toFixed(0)}}% of margin &middot; Liq ${{fmtPrice(sim.liqPrice)}}</span>
-              </div>
-            </div>
-
-            <div class="card-foot">
-              <div class="card-foot-left">
-                ${{taBadge}}
-                <span>Conf <strong class="mono">${{Math.round(Number(s.confidence || 0) * 100)}}%</strong></span>
-                <span>${{btNote}}</span>
-              </div>
-              <span class="inspect-cta">Inspect blueprint &rarr;</span>
-            </div>
-          </article>
+              <div class="cell-sub">${{esc(fmtStrat(s.strategy))}}</div>
+            </td>
+            <td class="num tnum">
+              <div style="font-weight:500">${{fmtPrice(s.entry_price)}}</div>
+              <div class="cell-sub">R:R ${{Number(s.risk_reward || 0).toFixed(1)}}:1</div>
+            </td>
+            <td class="num tnum">
+              <div class="neg">-${{sim.slDistPct.toFixed(2)}}%</div>
+              <div class="pos" style="font-size:.78rem">+${{sim.tpDistPct.toFixed(2)}}%</div>
+            </td>
+            <td class="num tnum">
+              <div class="pos" style="font-weight:500">${{sim.netTpUsd >= 0 ? "+" : ""}}$${{sim.netTpUsd.toFixed(2)}}</div>
+              <div class="neg" style="font-size:.78rem">-$${{Math.abs(sim.netSlUsd).toFixed(2)}}</div>
+            </td>
+            <td class="num tnum">${{statusCell}}</td>
+          </tr>
         `;
       }}).join("");
 
-      if (state.openKey) renderDrawerContent();
+      renderDetail();
     }}
 
-    function renderLadderHtml(s, sim) {{
+    function renderTrackHtml(s, sim) {{
       const entry = Number(s.entry_price || 0);
       const sl = Number(s.stop_loss || 0);
       const tp = Number(s.take_profit || 0);
       const liq = Number(sim.liqPrice || 0);
-      const be = s.direction === "long" ? entry + Math.abs(entry - sl) * 0.9 : entry - Math.abs(entry - sl) * 0.9;
 
       const pts = [entry, sl, tp, liq].filter(x => x > 0);
       const minP = Math.min(...pts);
       const maxP = Math.max(...pts);
-      const span = Math.max(maxP - minP, entry * 0.005);
+      const span = Math.max(maxP - minP, entry * 0.004);
       const padMin = minP - span * 0.08;
       const padSpan = span * 1.16;
-      const pos = p => Math.max(5, Math.min(95, ((p - padMin) / padSpan) * 100));
+      const pos = p => Math.max(4, Math.min(96, ((p - padMin) / padSpan) * 100));
 
       const pE = pos(entry), pS = pos(sl), pT = pos(tp), pL = pos(liq);
       return `
-        <div class="ladder">
-          <div style="display:flex;justify-content:space-between;font-size:.76rem;color:var(--ink-2)">
-            <span>Visual Price Map</span>
-            <span class="mono">R:R ${{Number(s.risk_reward || 0).toFixed(1)}}:1</span>
-          </div>
-          <div class="ladder-bar-wrap">
-            <div class="ladder-rail"></div>
-            <div class="ladder-risk" style="left:${{Math.min(pE, pS)}}%;width:${{Math.abs(pE - pS)}}%"></div>
-            <div class="ladder-reward" style="left:${{Math.min(pE, pT)}}%;width:${{Math.abs(pE - pT)}}%"></div>
-
-            <div class="ladder-pin" style="left:${{pL}}%">
-              <div class="ladder-lbl above" style="color:${{sim.slBeforeLiq ? "var(--warn)" : "var(--short)"}}">Liq</div>
-              <div class="ladder-dot" style="background:${{sim.slBeforeLiq ? "var(--warn)" : "var(--short)"}}"></div>
-            </div>
-            <div class="ladder-pin" style="left:${{pS}}%">
-              <div class="ladder-dot" style="background:var(--short)"></div>
-              <div class="ladder-lbl below neg">SL</div>
-            </div>
-            <div class="ladder-pin" style="left:${{pE}}%">
-              <div class="ladder-lbl above">Entry</div>
-              <div class="ladder-dot" style="background:var(--ink)"></div>
-            </div>
-            <div class="ladder-pin" style="left:${{pT}}%">
-              <div class="ladder-dot" style="background:var(--long)"></div>
-              <div class="ladder-lbl below pos">TP2</div>
-            </div>
-          </div>
-
-          <div class="price-2x2">
-            <div class="p-tile"><div class="p-tile-k">Entry</div><div class="p-tile-v">${{fmtPrice(entry)}}</div></div>
-            <div class="p-tile"><div class="p-tile-k">Stop Loss (-${{sim.slDistPct.toFixed(2)}}%)</div><div class="p-tile-v neg">${{fmtPrice(sl)}}</div></div>
-            <div class="p-tile"><div class="p-tile-k">TP1 · Move SL to BE (0.9R)</div><div class="p-tile-v warn">${{fmtPrice(be)}}</div></div>
-            <div class="p-tile"><div class="p-tile-k">TP2 · Final Target (+${{sim.tpDistPct.toFixed(2)}}%)</div><div class="p-tile-v pos">${{fmtPrice(tp)}}</div></div>
-          </div>
+        <div class="track-wrap tnum">
+          <div class="track-rail"></div>
+          <div class="track-risk" style="left:${{Math.min(pE, pS)}}%;width:${{Math.abs(pE - pS)}}%"></div>
+          <div class="track-reward" style="left:${{Math.min(pE, pT)}}%;width:${{Math.abs(pE - pT)}}%"></div>
+          <div class="track-mark" style="left:${{pL}}%"><div class="track-lbl top ${{sim.slBeforeLiq ? "warn" : "neg"}}">Liq</div><div class="track-tick" style="background:${{sim.slBeforeLiq ? "var(--warn)" : "var(--neg)"}}"></div></div>
+          <div class="track-mark" style="left:${{pS}}%"><div class="track-tick" style="background:var(--neg)"></div><div class="track-lbl bot neg">SL</div></div>
+          <div class="track-mark" style="left:${{pE}}%"><div class="track-lbl top">Entry</div><div class="track-tick"></div></div>
+          <div class="track-mark" style="left:${{pT}}%"><div class="track-tick" style="background:var(--pos)"></div><div class="track-lbl bot pos">TP</div></div>
         </div>
       `;
     }}
 
-    function renderDrawerContent() {{
-      const s = visibleSignals.find(r => sigKey(r) === state.openKey) || cryptoSignals.find(r => sigKey(r) === state.openKey);
-      if (!s) return;
+    function renderDetail() {{
+      const box = document.getElementById("detailBody");
+      const s = visibleSignals.find(r => sigKey(r) === state.selectedKey);
+      if (!s) {{
+        box.innerHTML = `<div class="empty-state">Select a setup on the left to inspect levels, sizing, and technicals.</div>`;
+        return;
+      }}
+
       const meta = s.metadata || {{}};
       const fut = meta.futures || {{}};
       const bt = meta.backtest || {{}};
@@ -1433,38 +1075,32 @@ def generate_html(payload: Dict) -> str:
       const fta = meta.full_ta || null;
       const mp = fut.micro_plan || null;
       const tf = meta.timeframe || "1h";
-      const sim = computeSim(s, state.simLev, state.simMargin);
       const isLong = s.direction === "long";
-
-      document.getElementById("drawerTitle").innerHTML =
-        `<span>${{esc(s.symbol)}}</span> <span class="badge ${{isLong ? "b-long" : "b-short"}}">${{isLong ? "Long" : "Short"}}</span>`;
-      document.getElementById("drawerSub").innerHTML =
-        `<span>${{esc(fmtStrat(s.strategy))}}</span> &middot; <span class="mono">${{esc(tf)}}</span> &middot; <span>Confidence <strong class="mono">${{Math.round(Number(s.confidence || 0) * 100)}}%</strong></span>`;
-      document.getElementById("drawerTvLink").href =
-        `https://www.tradingview.com/chart/?symbol=BINANCE:${{encodeURIComponent(s.symbol)}}&interval=${{tf === "15m" ? "15" : "60"}}`;
-
       const isLimit = (meta.entry_type || fut.entry_type) === "limit";
       const nowP = Number(meta.current_market_price || 0);
       const limitDist = Number(meta.limit_distance_pct || 0);
+      const sim = computeSim(s, state.simLev, state.simMargin);
+
+      const entry = Number(s.entry_price || 0);
+      const sl = Number(s.stop_loss || 0);
+      const bePrice = isLong ? entry + Math.abs(entry - sl) * 0.9 : entry - Math.abs(entry - sl) * 0.9;
+      const tvUrl = `https://www.tradingview.com/chart/?symbol=BINANCE:${{encodeURIComponent(s.symbol)}}&interval=${{tf === "5m" ? "5" : tf === "15m" ? "15" : "60"}}`;
+
       const targetTab = sim.lev >= 75 ? "ultra_100x" : sim.lev >= 40 ? "scalp_50x" : "sniper_20x_35x";
-      const targetTabLabel = targetTab === "ultra_100x" ? "100x Limit Zone" : targetTab === "scalp_50x" ? "50x Scalp (5m)" : "20x–35x Sniper (15m)";
+      const targetTabLabel = targetTab === "ultra_100x" ? "100x Limit" : targetTab === "scalp_50x" ? "50x Scalp" : "20x–35x Sniper";
 
-      const mismatchHtml = sim.isMismatch
-        ? `<div class="callout rekt"><span><strong>Leverage Mismatch:</strong> Analisa ini dibuat untuk <strong>${{esc(sim.clsLabel)}}</strong> (SL ${{sim.slDistPct.toFixed(2)}}%). Jangan pakai ${{sim.lev}}x di SL ini!</span><button class="apply-pill" type="button" onclick="selectLevClass('${{targetTab}}');closeDrawer()">Buka ${{targetTabLabel}}</button></div>`
-        : "";
-      const limitBannerHtml = isLimit
-        ? `<div class="callout" style="background:var(--brand-soft);border-color:var(--brand-border);color:var(--brand)"><span><strong>LIMIT ORDER ZONE:</strong> Pasang Limit ${{isLong ? "Buy" : "Sell"}} di <strong>${{fmtPrice(s.entry_price)}}</strong>${{nowP ? ` (Now ${{fmtPrice(nowP)}}, ${{limitDist.toFixed(2)}}% away)` : ""}} · Maker fee ${{sim.feeRtPct.toFixed(2)}}%</span></div>`
-        : "";
-
-      const safetyCopy = sim.status === "safe"
-        ? `Safe: SL triggers before liquidation (+${{sim.bufPct.toFixed(1)}}% buffer)`
-        : sim.status === "tight"
-        ? `Tight: liquidation is +${{sim.bufPct.toFixed(1)}}% past stop loss`
-        : `Danger: liquidated at ${{fmtPrice(sim.liqPrice)}} before SL!`;
-
-      const minOrderHtml = !sim.meetsMinOrder
-        ? `<div class="callout tight"><span>Order size <strong>$${{sim.notional.toFixed(1)}}</strong> &lt; exchange min <strong>$${{sim.minNotional}}</strong></span>${{mp ? `<button class="apply-pill" type="button" onclick="applyMicroPlan()">Use $${{mp.recommended_margin_usd}} @ ${{mp.recommended_leverage}}x</button>` : ""}}</div>`
-        : `<div class="callout"><span>Passes min order ($${{sim.minNotional}}) &middot; Est. fee <strong class="mono">$${{sim.feeUsd.toFixed(3)}}</strong> (${{sim.feeRtPct.toFixed(2)}}%)</span>${{mp && mp.eligible_under_10 ? `<button class="apply-pill" type="button" onclick="applyMicroPlan()">Micro $${{mp.recommended_margin_usd}} @ ${{mp.recommended_leverage}}x</button>` : ""}}</div>`;
+      const notices = [];
+      if (sim.isMismatch) {{
+        notices.push(`<div class="notice danger"><span>This setup was analyzed for <strong>${{esc(sim.clsLabel)}}</strong> (SL ${{sim.slDistPct.toFixed(2)}}%). Do not trade it at ${{sim.lev}}x.</span><button class="btn-flat" type="button" onclick="selectLevClass('${{targetTab}}')">Open ${{targetTabLabel}}</button></div>`);
+      }}
+      if (isLimit) {{
+        notices.push(`<div class="notice"><span>Place a <strong>Limit ${{isLong ? "buy" : "sell"}}</strong> at ${{fmtPrice(entry)}}${{nowP ? ` (market ${{fmtPrice(nowP)}}, ${{limitDist.toFixed(2)}}% away)` : ""}}</span></div>`);
+      }}
+      if (!sim.meetsMinOrder) {{
+        notices.push(`<div class="notice caution"><span>Order size $${{sim.notional.toFixed(1)}} is below exchange minimum $${{sim.minNotional}}.</span>${{mp ? `<button class="btn-flat" type="button" onclick="applyMicroPlan()">Use $${{mp.recommended_margin_usd}} @ ${{mp.recommended_leverage}}x</button>` : ""}}</div>`);
+      }} else if (!sim.slBeforeLiq && !sim.isMismatch) {{
+        notices.push(`<div class="notice danger"><span>Liquidation at ${{fmtPrice(sim.liqPrice)}} occurs before stop loss.</span></div>`);
+      }}
 
       const tierRows = [5, 10, 20, 50, 100].map(lv => {{
         const ts = computeSim(s, lv, state.simMargin);
@@ -1472,10 +1108,10 @@ def generate_html(payload: Dict) -> str:
           ? `<span class="warn">&lt;$${{ts.minNotional}}</span>`
           : ts.status === "safe" ? `<span class="pos">Safe</span>`
           : ts.status === "tight" ? `<span class="warn">Tight</span>`
-          : `<span class="neg">Liq&lt;SL</span>`;
+          : `<span class="neg">Liq &lt; SL</span>`;
         return `
-          <tr onclick="setBudgetAndLev(state.simMargin, ${{lv}})" title="Apply ${{lv}}x">
-            <td><strong>${{lv}}x</strong></td>
+          <tr class="${{sim.lev === lv ? "active-tier" : ""}}" onclick="setMarginAndLev(state.simMargin, ${{lv}})">
+            <td>${{lv}}x</td>
             <td>${{fmtPrice(ts.liqPrice)}}</td>
             <td class="pos">+$${{ts.netTpUsd.toFixed(2)}}</td>
             <td class="neg">-$${{Math.abs(ts.netSlUsd).toFixed(2)}} (${{Math.min(100, ts.slRiskPct).toFixed(0)}}%)</td>
@@ -1484,160 +1120,159 @@ def generate_html(payload: Dict) -> str:
         `;
       }}).join("");
 
-      let taBlock = "";
+      let taHtml = "";
       if (fta && fta.indicators) {{
-        const cats = fta.category_scores || {{}};
         const ind = fta.indicators || {{}};
         const vp = fta.volume_profile || {{}};
         const fib = fta.fibonacci || {{}};
         const st = fta.structure || {{}};
-        const sc = Number(fta.score || 50);
-        const scCls = v => v >= 58 ? "pos" : v <= 42 ? "neg" : "";
-
-        const flags = [];
-        if (st.bos && st.bos !== "none") flags.push(`<span class="badge ${{st.bos.includes("bull") ? "b-long" : "b-short"}}">${{esc(st.bos.replace(/_/g, " "))}}</span>`);
-        if (st.wyckoff && st.wyckoff !== "none") flags.push(`<span class="badge ${{st.wyckoff.includes("bull") ? "b-long" : "b-short"}}">Wyckoff ${{esc(st.wyckoff.replace(/_/g, " "))}}</span>`);
-        if (st.divergence && st.divergence !== "none") flags.push(`<span class="badge ${{st.divergence.includes("bull") ? "b-long" : "b-short"}}">${{esc(st.divergence.replace(/_/g, " "))}}</span>`);
-        if (st.candle_pattern && st.candle_pattern !== "none") flags.push(`<span class="badge b-brand">${{esc(st.candle_pattern.replace(/_/g, " "))}}</span>`);
-        if (fib.in_golden_pocket) flags.push(`<span class="badge b-brand">Fib Golden Pocket</span>`);
-
-        taBlock = `
-          <div class="block">
-            <div class="block-title">
-              <span>Full Technical &amp; Structure Analysis</span>
-              <span class="badge ${{sc >= 58 ? "b-long" : sc <= 42 ? "b-short" : "b-neutral"}} mono">${{esc(fta.rating)}} · ${{sc}}/100</span>
+        const cats = fta.category_scores || {{}};
+        taHtml = `
+          <div>
+            <div class="sec-head">
+              <span>Technical analysis</span>
+              <span class="tnum">${{esc(fta.rating)}} (${{fta.score}}/100)</span>
             </div>
-            <div class="ta-bars">
-              <div class="ta-bar-card"><div class="ta-bar-k">Trend</div><div class="ta-bar-v ${{scCls(cats.trend)}}">${{cats.trend ?? "—"}}</div></div>
-              <div class="ta-bar-card"><div class="ta-bar-k">Structure</div><div class="ta-bar-v ${{scCls(cats.structure)}}">${{cats.structure ?? "—"}}</div></div>
-              <div class="ta-bar-card"><div class="ta-bar-k">Momentum</div><div class="ta-bar-v ${{scCls(cats.momentum)}}">${{cats.momentum ?? "—"}}</div></div>
-              <div class="ta-bar-card"><div class="ta-bar-k">Volume</div><div class="ta-bar-v ${{scCls(cats.volume)}}">${{cats.volume ?? "—"}}</div></div>
+            <div class="ledger-2col tnum">
+              <div class="ledger-row"><span class="k">Trend / Struct</span><span class="v">${{cats.trend ?? "—"}} / ${{cats.structure ?? "—"}}</span></div>
+              <div class="ledger-row"><span class="k">Mom / Vol</span><span class="v">${{cats.momentum ?? "—"}} / ${{cats.volume ?? "—"}}</span></div>
+              <div class="ledger-row"><span class="k">Supertrend</span><span class="v ${{ind.supertrend === "bull" ? "pos" : "neg"}}">${{esc(ind.supertrend)}}</span></div>
+              <div class="ledger-row"><span class="k">Ichimoku</span><span class="v">${{esc(String(ind.ichimoku || "").replace(/_/g, " "))}}</span></div>
+              <div class="ledger-row"><span class="k">RSI 14 / MFI</span><span class="v">${{ind.rsi_14}} / ${{ind.mfi_14}}</span></div>
+              <div class="ledger-row"><span class="k">ADX / CCI</span><span class="v">${{ind.adx_14}} / ${{ind.cci_14}}</span></div>
+              <div class="ledger-row"><span class="k">PSAR / OBV</span><span class="v">${{esc(ind.psar)}} / ${{esc(ind.obv_bias)}}</span></div>
+              <div class="ledger-row"><span class="k">KDJ</span><span class="v">${{esc(ind.kdj)}}</span></div>
+              <div class="ledger-row"><span class="k">VP POC</span><span class="v">${{fmtPrice(vp.poc)}}</span></div>
+              <div class="ledger-row"><span class="k">Fib 0.618</span><span class="v">${{fmtPrice(fib.fib_618)}}</span></div>
+              <div class="ledger-row"><span class="k">Support</span><span class="v">${{fmtPrice(st.nearest_support)}}</span></div>
+              <div class="ledger-row"><span class="k">Resistance</span><span class="v">${{fmtPrice(st.nearest_resistance)}}</span></div>
+              <div class="ledger-row"><span class="k">Structure</span><span class="v">${{esc(st.structure || "—")}}</span></div>
+              <div class="ledger-row"><span class="k">Signal</span><span class="v">${{esc((st.wyckoff !== "none" ? st.wyckoff : st.bos !== "none" ? st.bos : st.divergence !== "none" ? st.divergence : st.candle_pattern || "—").replace(/_/g, " "))}}</span></div>
             </div>
-            <div class="ta-cells mono">
-              <div class="ta-cell"><span>Supertrend</span><span class="${{ind.supertrend === "bull" ? "pos" : "neg"}}">${{esc(ind.supertrend)}}</span></div>
-              <div class="ta-cell"><span>Ichimoku</span><span class="${{ind.ichimoku === "above_cloud" ? "pos" : ind.ichimoku === "below_cloud" ? "neg" : "warn"}}">${{ind.ichimoku === "above_cloud" ? "Above" : ind.ichimoku === "below_cloud" ? "Below" : "Cloud"}}</span></div>
-              <div class="ta-cell"><span>PSAR</span><span class="${{ind.psar === "bull" ? "pos" : "neg"}}">${{esc(ind.psar)}}</span></div>
-              <div class="ta-cell"><span>RSI 14</span><span>${{ind.rsi_14}}</span></div>
-              <div class="ta-cell"><span>MFI 14</span><span>${{ind.mfi_14}}</span></div>
-              <div class="ta-cell"><span>ADX 14</span><span>${{ind.adx_14}}</span></div>
-              <div class="ta-cell"><span>KDJ</span><span>${{esc(ind.kdj)}}</span></div>
-              <div class="ta-cell"><span>CCI</span><span>${{ind.cci_14}}</span></div>
-              <div class="ta-cell"><span>OBV</span><span class="${{ind.obv_bias === "bull" ? "pos" : "neg"}}">${{esc(ind.obv_bias)}}</span></div>
-            </div>
-            <div class="kv-2col">
-              <div class="kv-row"><span>Vol Profile POC</span><span class="mono">${{fmtPrice(vp.poc)}}</span></div>
-              <div class="kv-row"><span>VAH / VAL</span><span class="mono">${{fmtPrice(vp.vah)}} / ${{fmtPrice(vp.val)}}</span></div>
-              <div class="kv-row"><span>Fib 0.618</span><span class="mono">${{fmtPrice(fib.fib_618)}} (${{esc(fib.zone || "mid")}})</span></div>
-              <div class="kv-row"><span>Structure</span><span class="mono">${{esc(st.structure || "—")}}</span></div>
-              <div class="kv-row"><span>Support / Res</span><span class="mono">${{fmtPrice(st.nearest_support)}} / ${{fmtPrice(st.nearest_resistance)}}</span></div>
-              <div class="kv-row"><span>Aroon Up/Dn</span><span class="mono">${{esc(ind.aroon || "—")}}</span></div>
-            </div>
-            ${{flags.length ? `<div class="tags-wrap">${{flags.join("")}}</div>` : ""}}
           </div>
         `;
       }}
 
       const fundRate = Number(fut.funding?.rate_8h_pct || 0);
       const fundLive = String(fut.funding?.source || "").startsWith("live:");
-      const reasons = (meta.reasons || []).map(r => `<span class="badge b-neutral">${{esc(r)}}</span>`).join("");
+      const reasons = (meta.reasons || []).map(r => `<li>${{esc(r)}}</li>`).join("");
 
-      document.getElementById("drawerBody").innerHTML = `
-        ${{mismatchHtml}}
-        ${{limitBannerHtml}}
-        ${{renderLadderHtml(s, sim)}}
-
-        <div class="block">
-          <div class="block-title">
-            <span>Position Risk &amp; Payoff · ${{esc(sim.clsLabel)}}</span>
-            <span class="mono">$${{state.simMargin}} @ ${{sim.lev}}x (Max safe ${{sim.maxSafe}}x)</span>
-          </div>
-          ${{minOrderHtml}}
-          <div class="callout ${{sim.status}}">
-            <span>${{safetyCopy}}</span>
-            <strong class="mono">${{fmtPrice(sim.liqPrice)}}</strong>
-          </div>
-          <div class="payoff-row">
-            <div class="payoff-box gain">
-              <span class="payoff-k">Net profit at TP2</span>
-              <span class="payoff-v pos">${{sim.netTpUsd >= 0 ? "+" : ""}}$${{sim.netTpUsd.toFixed(2)}}</span>
-              <span class="payoff-sub">+${{sim.tpRoiPct.toFixed(1)}}% ROI &middot; $${{sim.notional.toFixed(1)}} size</span>
+      box.innerHTML = `
+        <div class="det-head">
+          <div>
+            <div class="det-sym">${{esc(s.symbol)}}</div>
+            <div class="det-sub">
+              <span class="${{isLong ? "pos" : "neg"}}" style="font-weight:600">${{isLong ? "Long" : "Short"}}</span>
+              <span>${{esc(fmtStrat(s.strategy))}}</span>
+              <span>${{esc(tf)}}</span>
+              <span class="tnum">${{Math.round(Number(s.confidence || 0) * 100)}}% conf</span>
             </div>
-            <div class="payoff-box risk">
-              <span class="payoff-k">Net loss at SL</span>
-              <span class="payoff-v neg">-$${{Math.abs(sim.netSlUsd).toFixed(2)}}</span>
-              <span class="payoff-sub">${{Math.min(100, sim.slRiskPct).toFixed(0)}}% of margin &middot; isolated</span>
-            </div>
+          </div>
+          <div class="det-actions">
+            <a class="btn-flat" href="${{tvUrl}}" target="_blank" rel="noopener">Chart</a>
+            <button class="btn-flat btn-primary" type="button" onclick="copySelectedPlan()">Copy plan</button>
           </div>
         </div>
 
-        <div class="block">
-          <div class="block-title"><span>Leverage Tiers (click row to apply)</span><span class="mono">$${{state.simMargin}} margin</span></div>
-          <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden">
-            <table class="tier-table">
-              <thead><tr><th>Lev</th><th>Liq</th><th>Net TP</th><th>Net SL (%M)</th><th>Check</th></tr></thead>
-              <tbody>${{tierRows}}</tbody>
-            </table>
+        ${{notices.join("")}}
+
+        <div>
+          <div class="sec-head">
+            <span>Order levels</span>
+            <span class="tnum">R:R ${{Number(s.risk_reward || 0).toFixed(2)}}:1</span>
+          </div>
+          ${{renderTrackHtml(s, sim)}}
+          <div class="ledger tnum">
+            <div class="ledger-row"><span class="k">${{isLimit ? "Limit entry" : "Entry price"}}</span><span class="v">${{fmtPrice(entry)}}</span></div>
+            <div class="ledger-row"><span class="k">Stop loss</span><span class="v neg">${{fmtPrice(sl)}} (-${{sim.slDistPct.toFixed(2)}}%)</span></div>
+            <div class="ledger-row"><span class="k">Breakeven trigger (0.9R)</span><span class="v warn">${{fmtPrice(bePrice)}}</span></div>
+            <div class="ledger-row"><span class="k">Take profit</span><span class="v pos">${{fmtPrice(s.take_profit)}} (+${{sim.tpDistPct.toFixed(2)}}%)</span></div>
           </div>
         </div>
 
-        ${{taBlock}}
-
-        <div class="block">
-          <div class="block-title"><span>Perpetuals &amp; Backtest Context</span></div>
-          <div class="kv-2col">
-            <div class="kv-row"><span>Funding (8h)</span><span class="mono">${{fundRate >= 0 ? "+" : ""}}${{fundRate.toFixed(4)}}% ${{fundLive ? "(Live)" : ""}}</span></div>
-            <div class="kv-row"><span>Open interest</span><span class="mono">${{fmtUsd(fut.open_interest_usd)}}</span></div>
-            <div class="kv-row"><span>4h / 1d MTF</span><span class="mono">${{esc(mtf.tf_4h || "—")}} / ${{esc(mtf.tf_1d || "—")}}</span></div>
-            <div class="kv-row"><span>Backtest</span><span class="mono">${{bt.total_trades ? (Number(bt.win_rate || 0) * 100).toFixed(1) + "% WR (" + bt.total_trades + "t)" : "No history"}}</span></div>
+        <div>
+          <div class="sec-head">
+            <span>Position sizing (${{esc(sim.clsShort)}})</span>
+            <span class="tnum">$${{state.simMargin}} at ${{sim.lev}}x (max safe ${{sim.maxSafe}}x)</span>
           </div>
-          ${{reasons ? `<div class="tags-wrap" style="margin-top:4px">${{reasons}}</div>` : ""}}
+          <div class="ledger tnum">
+            <div class="ledger-row"><span class="k">Order size / est. fee</span><span class="v">$${{sim.notional.toFixed(1)}} / $${{sim.feeUsd.toFixed(3)}} (${{sim.feeRtPct.toFixed(2)}}%)</span></div>
+            <div class="ledger-row"><span class="k">Liquidation price</span><span class="v ${{sim.slBeforeLiq ? "" : "neg"}}">${{fmtPrice(sim.liqPrice)}} (${{sim.bufPct >= 0 ? "+" : ""}}${{sim.bufPct.toFixed(1)}}% past SL)</span></div>
+            <div class="ledger-row"><span class="k">Net profit at TP</span><span class="v pos">${{sim.netTpUsd >= 0 ? "+" : ""}}$${{sim.netTpUsd.toFixed(2)}} (+${{sim.tpRoiPct.toFixed(0)}}% ROI)</span></div>
+            <div class="ledger-row"><span class="k">Net loss at SL</span><span class="v neg">-$${{Math.abs(sim.netSlUsd).toFixed(2)}} (${{Math.min(100, sim.slRiskPct).toFixed(0)}}% of margin)</span></div>
+          </div>
+        </div>
+
+        <div>
+          <div class="sec-head">
+            <span>Leverage comparison</span>
+            <span>Click row to simulate</span>
+          </div>
+          <table class="mini-table tnum">
+            <thead><tr><th>Lev</th><th>Liq</th><th>Net TP</th><th>Net SL</th><th>Check</th></tr></thead>
+            <tbody>${{tierRows}}</tbody>
+          </table>
+        </div>
+
+        ${{taHtml}}
+
+        <div>
+          <div class="sec-head"><span>Market context</span><span>Perpetuals and history</span></div>
+          <div class="ledger-2col tnum">
+            <div class="ledger-row"><span class="k">Funding 8h</span><span class="v">${{fundRate >= 0 ? "+" : ""}}${{fundRate.toFixed(4)}}%${{fundLive ? " live" : ""}}</span></div>
+            <div class="ledger-row"><span class="k">Open interest</span><span class="v">${{fmtUsd(fut.open_interest_usd)}}</span></div>
+            <div class="ledger-row"><span class="k">4h / 1d trend</span><span class="v">${{esc(mtf.tf_4h || "—")}} / ${{esc(mtf.tf_1d || "—")}}</span></div>
+            <div class="ledger-row"><span class="k">Backtest</span><span class="v">${{bt.total_trades ? (Number(bt.win_rate || 0) * 100).toFixed(1) + "% (" + bt.total_trades + ")" : "—"}}</span></div>
+          </div>
+          ${{reasons ? `<ul class="reason-list">${{reasons}}</ul>` : ""}}
         </div>
       `;
     }}
 
-    window.openBlueprint = function(idx) {{
+    window.selectRow = function(idx, openMobile) {{
       const s = visibleSignals[idx];
       if (!s) return;
-      state.openKey = sigKey(s);
-      renderDrawerContent();
-      document.getElementById("drawerBackdrop").classList.add("open");
-      document.getElementById("blueprintDrawer").classList.add("open");
-      document.querySelectorAll(".opp-card").forEach((c, i) => c.classList.toggle("selected", i === idx));
+      state.selectedKey = sigKey(s);
+      document.querySelectorAll("#signalsTbody tr").forEach((tr, i) => tr.classList.toggle("selected", i === idx));
+      renderDetail();
+      if (openMobile && window.innerWidth <= 960) {{
+        document.getElementById("detailPane").classList.add("mobile-open");
+      }}
     }};
 
-    function closeDrawer() {{
-      state.openKey = null;
-      document.getElementById("drawerBackdrop").classList.remove("open");
-      document.getElementById("blueprintDrawer").classList.remove("open");
-      document.querySelectorAll(".opp-card.selected").forEach(c => c.classList.remove("selected"));
-    }}
-
-    window.setBudgetAndLev = function(margin, lev) {{
+    window.setMarginAndLev = function(margin, lev) {{
       state.simMargin = Math.max(1, Math.min(1000000, Number(margin) || 5));
       state.simLev = Math.max(0, Math.min(100, Number(lev) || 0));
-      syncBudgetRail();
-      renderCards();
-    }};
-
-    window.applyMicroPlan = function() {{
-      const s = visibleSignals.find(r => sigKey(r) === state.openKey) || cryptoSignals.find(r => sigKey(r) === state.openKey);
-      const mp = s?.metadata?.futures?.micro_plan;
-      if (!mp) return;
-      setBudgetAndLev(mp.recommended_margin_usd, mp.recommended_leverage);
-      toast(`Applied $${{mp.recommended_margin_usd}} @ ${{mp.recommended_leverage}}x`);
+      syncSizingBar();
+      renderList();
     }};
 
     window.selectLevClass = function(cls) {{
       state.levClass = cls;
-      document.querySelectorAll("#levClassStrip .lev-tab").forEach(t => {{
-        t.classList.toggle("active", t.dataset.cls === cls);
-      }});
+      document.querySelectorAll("#levClassStrip .lev-tab").forEach(t => t.classList.toggle("active", t.dataset.cls === cls));
       if (cls === "ultra_100x") state.simLev = 100;
       else if (cls === "scalp_50x") state.simLev = 50;
       else if (cls === "sniper_20x_35x") state.simLev = 25;
       else state.simLev = 0;
-      syncBudgetRail();
-      renderCards();
+      syncSizingBar();
+      renderList();
+    }};
+
+    window.applyMicroPlan = function() {{
+      const s = visibleSignals.find(r => sigKey(r) === state.selectedKey);
+      const mp = s?.metadata?.futures?.micro_plan;
+      if (!mp) return;
+      setMarginAndLev(mp.recommended_margin_usd, mp.recommended_leverage);
+      toast(`Applied $${{mp.recommended_margin_usd}} at ${{mp.recommended_leverage}}x`);
+    }};
+
+    window.copySelectedPlan = function() {{
+      const s = visibleSignals.find(r => sigKey(r) === state.selectedKey);
+      if (!s) return;
+      const sim = computeSim(s, state.simLev, state.simMargin);
+      const isLimit = (s.metadata?.entry_type || s.metadata?.futures?.entry_type) === "limit";
+      const txt = `${{s.direction.toUpperCase()}} ${{s.symbol}} (${{isLimit ? "LIMIT" : "MARKET"}} ${{s.strategy}}) | Entry ${{fmtPrice(s.entry_price)}} | SL ${{fmtPrice(s.stop_loss)}} | TP ${{fmtPrice(s.take_profit)}} | $${{state.simMargin}} @ ${{sim.lev}}x (Liq ${{fmtPrice(sim.liqPrice)}})`;
+      navigator.clipboard?.writeText(txt).then(() => toast("Copied trade plan"));
     }};
 
     window.resetFilters = function() {{
@@ -1647,74 +1282,68 @@ def generate_html(payload: Dict) -> str:
       state.direction = "all";
       state.strategy = "all";
       state.microOnly = false;
-      state.sniperOnly = false;
       state.safeOnly = false;
       state.posBtOnly = false;
       state.confOnly = false;
-      state.mtfOnly = false;
       document.querySelectorAll("#levClassStrip .lev-tab").forEach(t => t.classList.toggle("active", t.dataset.cls === "all"));
       document.getElementById("searchInput").value = "";
       document.getElementById("strategyFilter").value = "all";
-      document.querySelectorAll(".seg button").forEach(b => b.classList.toggle("active", b.dataset.dir === "all"));
-      ["microChip", "sniperChip", "safeChip", "posBtChip", "confChip", "mtfChip"].forEach(id => document.getElementById(id).classList.remove("active"));
-      syncBudgetRail();
-      renderCards();
+      document.querySelectorAll("#dirSeg button").forEach(b => b.classList.toggle("active", b.dataset.dir === "all"));
+      ["microChip", "safeChip", "posBtChip", "confChip"].forEach(id => document.getElementById(id).classList.remove("active"));
+      syncSizingBar();
+      renderList();
     }};
 
-    function renderBacktestLab() {{
-      const entries = Object.entries(DATA.strategy_summary || {{}})
-        .sort((a, b) => (b[1].avg_pf || 0) - (a[1].avg_pf || 0));
-
+    function renderBacktests() {{
+      const entries = Object.entries(DATA.strategy_summary || {{}}).sort((a, b) => (b[1].avg_pf || 0) - (a[1].avg_pf || 0));
       document.getElementById("btTbody").innerHTML = entries.length
         ? entries.map(([name, st]) => `
-            <tr>
-              <td><strong>${{esc(fmtStrat(name))}}</strong></td>
-              <td class="mono muted">${{esc(st.timeframe || "1h")}}</td>
-              <td class="num mono">${{st.count}}</td>
-              <td class="num mono">${{st.total_trades || 0}}</td>
-              <td class="num mono">${{(Number(st.avg_wr || 0) * 100).toFixed(1)}}%</td>
-              <td class="num mono ${{Number(st.avg_exp || 0) >= 0 ? "pos" : "neg"}}">${{Number(st.avg_exp || 0) >= 0 ? "+" : ""}}${{(Number(st.avg_exp || 0) * 100).toFixed(2)}}%</td>
-              <td class="num mono"><strong>${{Number(st.avg_pf || 0).toFixed(2)}}</strong></td>
-              <td class="num mono neg">${{(Number(st.avg_dd || 0) * 100).toFixed(1)}}%</td>
+            <tr class="tnum">
+              <td style="font-weight:500">${{esc(fmtStrat(name))}}</td>
+              <td class="muted">${{esc(st.timeframe || "1h")}}</td>
+              <td class="num">${{st.count}}</td>
+              <td class="num">${{st.total_trades || 0}}</td>
+              <td class="num">${{(Number(st.avg_wr || 0) * 100).toFixed(1)}}%</td>
+              <td class="num ${{Number(st.avg_exp || 0) >= 0 ? "pos" : "neg"}}">${{Number(st.avg_exp || 0) >= 0 ? "+" : ""}}${{(Number(st.avg_exp || 0) * 100).toFixed(2)}}%</td>
+              <td class="num" style="font-weight:600">${{Number(st.avg_pf || 0).toFixed(2)}}</td>
+              <td class="num neg">${{(Number(st.avg_dd || 0) * 100).toFixed(1)}}%</td>
             </tr>
           `).join("")
-        : `<tr><td colspan="8" style="text-align:center;padding:32px;color:var(--ink-3)">No backtest results yet.</td></tr>`;
+        : `<tr><td colspan="8" class="empty-state">No backtest results yet.</td></tr>`;
 
       function cellLev(obj) {{
-        if (!obj) return `<span class="muted">—</span>`;
+        if (!obj) return `<span class="faint">—</span>`;
         const ret = Number(obj.avg_ret_pct || 0);
         const liqs = Number(obj.total_liqs || 0);
         const pct = (Number(obj.liq_rate || 0) * 100).toFixed(1);
-        return `<div class="mono ${{ret >= 0 ? "pos" : "neg"}}">${{ret >= 0 ? "+" : ""}}${{ret.toFixed(1)}}%</div><div class="mono" style="font-size:.72rem;color:${{liqs > 0 ? "var(--short)" : "var(--long)"}}">${{liqs}} liq (${{pct}}%)</div>`;
+        return `<div class="${{ret >= 0 ? "pos" : "neg"}}">${{ret >= 0 ? "+" : ""}}${{ret.toFixed(1)}}%</div><div style="font-size:.75rem;color:${{liqs > 0 ? "var(--neg)" : "var(--ink-3)"}}">${{liqs}} liq (${{pct}}%)</div>`;
       }}
 
       document.getElementById("levBtTbody").innerHTML = entries.length
         ? entries.map(([name, st]) => {{
             const ls = st.leverage_sim || {{}};
-            const surv50 = ls["50x"] ? Math.round(Number(ls["50x"].survival_rate || 0) * 100) : null;
-            const surv100 = ls["100x"] ? Math.round(Number(ls["100x"].survival_rate || 0) * 100) : null;
-            const refSurv = name === "ultra_100x" ? surv100 : surv50;
-            const cls = refSurv === null ? "b-neutral" : refSurv >= 70 ? "b-long" : refSurv >= 40 ? "b-warn" : "b-short";
+            const s50 = ls["50x"] ? Math.round(Number(ls["50x"].survival_rate || 0) * 100) + "%" : "—";
+            const s100 = ls["100x"] ? Math.round(Number(ls["100x"].survival_rate || 0) * 100) + "%" : "—";
             return `
-              <tr>
-                <td><strong>${{esc(fmtStrat(name))}}</strong></td>
-                <td class="mono muted">${{esc(st.timeframe || "1h")}}</td>
+              <tr class="tnum">
+                <td style="font-weight:500">${{esc(fmtStrat(name))}}</td>
+                <td class="muted">${{esc(st.timeframe || "1h")}}</td>
                 <td class="num">${{cellLev(ls["5x"])}}</td>
                 <td class="num">${{cellLev(ls["10x"])}}</td>
                 <td class="num">${{cellLev(ls["20x"])}}</td>
                 <td class="num">${{cellLev(ls["50x"])}}</td>
                 <td class="num">${{cellLev(ls["100x"])}}</td>
-                <td class="num"><span class="badge ${{cls}} mono">${{surv50 !== null ? surv50 + "%" : "—"}} / ${{surv100 !== null ? surv100 + "%" : "—"}}</span></td>
+                <td class="num" style="font-weight:500">${{s50}} / ${{s100}}</td>
               </tr>
             `;
           }}).join("")
-        : `<tr><td colspan="8" style="text-align:center;padding:32px;color:var(--ink-3)">No leveraged data yet.</td></tr>`;
+        : `<tr><td colspan="8" class="empty-state">No leveraged backtest data yet.</td></tr>`;
     }}
 
     function renderPolymarket() {{
       const tbody = document.getElementById("pmTbody");
       if (!pmSignals.length) {{
-        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:42px;color:var(--ink-2)">No binary mispricings (&ge; 1.5% edge) detected in this scan. Checked automatically every {update_min} minutes.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="7" class="empty-state">No binary mispricings (&ge; 1.5% edge) detected in this scan.</td></tr>`;
         return;
       }}
       tbody.innerHTML = pmSignals.map(s => {{
@@ -1722,14 +1351,14 @@ def generate_html(payload: Dict) -> str:
         const url = m.slug ? `https://polymarket.com/event/${{encodeURIComponent(m.slug)}}` : "https://polymarket.com";
         const prices = Object.entries(m.prices || {{}}).map(([k, v]) => `${{k}} ${{Number(v).toFixed(3)}}`).join(" / ");
         return `
-          <tr>
-            <td style="white-space:normal;max-width:340px"><a href="${{url}}" target="_blank" rel="noopener" style="font-weight:600;color:var(--brand)">${{esc(m.market_question || s.symbol)}} ↗</a></td>
-            <td class="mono">${{esc(prices)}}</td>
-            <td class="num mono">${{Number(m.prob_sum || 0).toFixed(4)}}</td>
-            <td class="num mono pos"><strong>+${{Number(m.edge_pct || 0).toFixed(2)}}%</strong></td>
-            <td><span class="badge b-long">${{esc(String(s.direction || "").replace(/_/g, " "))}}</span></td>
-            <td class="num mono">${{fmtUsd(m.volume_24h)}}</td>
-            <td class="num mono">${{fmtUsd(m.liquidity)}}</td>
+          <tr class="tnum">
+            <td style="white-space:normal;max-width:340px"><a class="text-link" style="color:var(--ink);font-weight:500" href="${{url}}" target="_blank" rel="noopener">${{esc(m.market_question || s.symbol)}}</a></td>
+            <td>${{esc(prices)}}</td>
+            <td class="num">${{Number(m.prob_sum || 0).toFixed(4)}}</td>
+            <td class="num pos" style="font-weight:600">+${{Number(m.edge_pct || 0).toFixed(2)}}%</td>
+            <td>${{esc(String(s.direction || "").replace(/_/g, " "))}}</td>
+            <td class="num">${{fmtUsd(m.volume_24h)}}</td>
+            <td class="num">${{fmtUsd(m.liquidity)}}</td>
           </tr>
         `;
       }}).join("");
@@ -1740,10 +1369,14 @@ def generate_html(payload: Dict) -> str:
       chartInstances.forEach(c => c.destroy());
       chartInstances = [];
       const cs = getComputedStyle(document.documentElement);
-      const tickColor = cs.getPropertyValue("--ink-2").trim() || "#475569";
-      const gridColor = cs.getPropertyValue("--border").trim() || "#e3e8f0";
-      Chart.defaults.color = tickColor;
-      Chart.defaults.borderColor = gridColor;
+      const ink = cs.getPropertyValue("--ink").trim() || "#14171a";
+      const ink2 = cs.getPropertyValue("--ink-2").trim() || "#536471";
+      const line = cs.getPropertyValue("--line").trim() || "#e4e6eb";
+      const pos = cs.getPropertyValue("--pos").trim() || "#137333";
+      const neg = cs.getPropertyValue("--neg").trim() || "#c5221f";
+
+      Chart.defaults.color = ink2;
+      Chart.defaults.borderColor = line;
 
       const entries = Object.entries(DATA.strategy_summary || {{}});
       if (entries.length) {{
@@ -1752,11 +1385,11 @@ def generate_html(payload: Dict) -> str:
           data: {{
             labels: entries.map(([k]) => fmtStrat(k)),
             datasets: [
-              {{ label: "Win Rate (%)", data: entries.map(([, v]) => Number((v.avg_wr * 100).toFixed(1))), backgroundColor: "#2563eb", borderRadius: 5 }},
-              {{ label: "Profit Factor (×20)", data: entries.map(([, v]) => Number(Math.min(100, v.avg_pf * 20).toFixed(1))), backgroundColor: "#059669", borderRadius: 5 }}
+              {{ label: "Win rate (%)", data: entries.map(([, v]) => Number((v.avg_wr * 100).toFixed(1))), backgroundColor: ink, borderRadius: 2 }},
+              {{ label: "Profit factor (x20)", data: entries.map(([, v]) => Number(Math.min(100, v.avg_pf * 20).toFixed(1))), backgroundColor: pos, borderRadius: 2 }}
             ]
           }},
-          options: {{ responsive: true, maintainAspectRatio: false, scales: {{ y: {{ beginAtZero: true, max: 100, grid: {{ color: gridColor }} }}, x: {{ grid: {{ color: gridColor }} }} }} }}
+          options: {{ responsive: true, maintainAspectRatio: false, scales: {{ y: {{ beginAtZero: true, max: 100, grid: {{ color: line }} }}, x: {{ grid: {{ display: false }} }} }} }}
         }}));
       }}
 
@@ -1767,28 +1400,21 @@ def generate_html(payload: Dict) -> str:
           data: {{
             labels: strats.map(fmtStrat),
             datasets: [
-              {{ label: "Long", data: strats.map(st => cryptoSignals.filter(s => s.strategy === st && s.direction === "long").length), backgroundColor: "#059669", borderRadius: 5 }},
-              {{ label: "Short", data: strats.map(st => cryptoSignals.filter(s => s.strategy === st && s.direction === "short").length), backgroundColor: "#e11d48", borderRadius: 5 }}
+              {{ label: "Long", data: strats.map(st => cryptoSignals.filter(s => s.strategy === st && s.direction === "long").length), backgroundColor: pos, borderRadius: 2 }},
+              {{ label: "Short", data: strats.map(st => cryptoSignals.filter(s => s.strategy === st && s.direction === "short").length), backgroundColor: neg, borderRadius: 2 }}
             ]
           }},
-          options: {{ responsive: true, maintainAspectRatio: false, scales: {{ x: {{ stacked: true, grid: {{ color: gridColor }} }}, y: {{ stacked: true, beginAtZero: true, ticks: {{ precision: 0 }}, grid: {{ color: gridColor }} }} }} }}
+          options: {{ responsive: true, maintainAspectRatio: false, scales: {{ x: {{ stacked: true, grid: {{ display: false }} }}, y: {{ stacked: true, beginAtZero: true, ticks: {{ precision: 0 }}, grid: {{ color: line }} }} }} }}
         }}));
       }}
     }}
 
-    function syncThemeIcon(theme) {{
-      const btn = document.getElementById("themeToggle");
-      btn.innerHTML = theme === "dark"
-        ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>'
-        : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
-    }}
-
     // Navigation & Theme
-    document.querySelectorAll(".nav-item").forEach(btn => {{
+    document.querySelectorAll(".nav-tab").forEach(btn => {{
       btn.addEventListener("click", () => {{
         const target = btn.dataset.view;
         state.view = target;
-        document.querySelectorAll(".nav-item").forEach(b => {{
+        document.querySelectorAll(".nav-tab").forEach(b => {{
           const active = b.dataset.view === target;
           b.classList.toggle("active", active);
           b.setAttribute("aria-selected", String(active));
@@ -1798,116 +1424,109 @@ def generate_html(payload: Dict) -> str:
       }});
     }});
 
-    const savedTheme = localStorage.getItem("signal-studio-theme");
-    if (savedTheme === "light" || savedTheme === "dark") {{
-      document.documentElement.setAttribute("data-theme", savedTheme);
-    }}
-    syncThemeIcon(document.documentElement.getAttribute("data-theme") || "light");
-    document.getElementById("themeToggle").addEventListener("click", () => {{
-      const cur = document.documentElement.getAttribute("data-theme") || "light";
-      const next = cur === "light" ? "dark" : "light";
-      document.documentElement.setAttribute("data-theme", next);
-      localStorage.setItem("signal-studio-theme", next);
-      syncThemeIcon(next);
+    function applyTheme(theme) {{
+      document.documentElement.setAttribute("data-theme", theme);
+      document.getElementById("themeToggle").textContent = theme === "dark" ? "Light" : "Dark";
+      localStorage.setItem("screener-theme", theme);
       if (chartInstances.length) initCharts(true);
+    }}
+    const savedTheme = localStorage.getItem("screener-theme");
+    applyTheme(savedTheme === "dark" ? "dark" : "light");
+    document.getElementById("themeToggle").addEventListener("click", () => {{
+      applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark");
     }});
 
-    // Sidebar Budget & Leverage Listeners
-    document.querySelectorAll("#railMarginPresets .mini-btn").forEach(b => {{
-      b.addEventListener("click", () => setBudgetAndLev(Number(b.dataset.m), state.simLev));
-    }});
-    document.getElementById("railMarginInput").addEventListener("input", e => {{
-      const val = Number(e.target.value);
-      if (Number.isFinite(val) && val >= 0.5) {{
-        state.simMargin = Math.max(1, Math.min(1000000, val));
-        syncBudgetRail();
-        renderCards();
-      }}
-    }});
-    // Leverage-Class Tabs & Sidebar Presets (auto-sync so 50x/100x ALWAYS opens native tight-SL setups!)
+    // Leverage Class Tabs + Sizing Auto-Sync
     document.querySelectorAll("#levClassStrip .lev-tab").forEach(tab => {{
       tab.addEventListener("click", () => selectLevClass(tab.dataset.cls));
     }});
-    document.querySelectorAll("#railLevPresets .mini-btn").forEach(b => {{
+    document.querySelectorAll("#marginPresets button").forEach(b => {{
+      b.addEventListener("click", () => setMarginAndLev(Number(b.dataset.m), state.simLev));
+    }});
+    document.getElementById("marginInput").addEventListener("input", e => {{
+      const val = Number(e.target.value);
+      if (Number.isFinite(val) && val >= 0.5) {{
+        state.simMargin = Math.max(1, Math.min(1000000, val));
+        syncSizingBar();
+        renderList();
+      }}
+    }});
+    document.querySelectorAll("#levPresets button").forEach(b => {{
       b.addEventListener("click", () => {{
         const lv = Number(b.dataset.l);
-        if (lv === 100) {{
-          selectLevClass("ultra_100x");
-          toast("Switched to 100x Limit Precision (5m · SL 0.25–0.38%)");
-        }} else if (lv === 50) {{
-          selectLevClass("scalp_50x");
-          toast("Switched to 50x Micro-Scalp (5m · SL 0.50–0.95%)");
-        }} else if (lv === 20) {{
+        if (lv === 100) selectLevClass("ultra_100x");
+        else if (lv === 50) selectLevClass("scalp_50x");
+        else if (lv === 20) {{
           state.levClass = "sniper_20x_35x";
           document.querySelectorAll("#levClassStrip .lev-tab").forEach(t => t.classList.toggle("active", t.dataset.cls === "sniper_20x_35x"));
-          setBudgetAndLev(state.simMargin, 20);
-          toast("Switched to 20x–35x Sniper (15m · SL 0.7–1.8%)");
+          setMarginAndLev(state.simMargin, 20);
         }} else if (lv === 5 || lv === 10) {{
           state.levClass = "swing_5x_15x";
           document.querySelectorAll("#levClassStrip .lev-tab").forEach(t => t.classList.toggle("active", t.dataset.cls === "swing_5x_15x"));
-          setBudgetAndLev(state.simMargin, lv);
+          setMarginAndLev(state.simMargin, lv);
         }} else {{
           selectLevClass("all");
         }}
       }});
     }});
-    document.getElementById("railLevSlider").addEventListener("input", e => {{
-      setBudgetAndLev(state.simMargin, Number(e.target.value));
+    document.getElementById("levSlider").addEventListener("input", e => {{
+      setMarginAndLev(state.simMargin, Number(e.target.value));
     }});
 
     // Filters
-    document.getElementById("searchInput").addEventListener("input", e => {{ state.search = e.target.value; renderCards(); }});
-    document.getElementById("strategyFilter").addEventListener("change", e => {{ state.strategy = e.target.value; renderCards(); }});
-    document.getElementById("sortSelect").addEventListener("change", e => {{ state.sortBy = e.target.value; renderCards(); }});
-    document.querySelectorAll(".seg button").forEach(b => {{
+    document.getElementById("searchInput").addEventListener("input", e => {{ state.search = e.target.value; renderList(); }});
+    document.getElementById("strategyFilter").addEventListener("change", e => {{ state.strategy = e.target.value; renderList(); }});
+    document.getElementById("sortSelect").addEventListener("change", e => {{ state.sortBy = e.target.value; renderList(); }});
+    document.querySelectorAll("#dirSeg button").forEach(b => {{
       b.addEventListener("click", () => {{
         state.direction = b.dataset.dir;
-        document.querySelectorAll(".seg button").forEach(x => x.classList.toggle("active", x === b));
-        renderCards();
+        document.querySelectorAll("#dirSeg button").forEach(x => x.classList.toggle("active", x === b));
+        renderList();
       }});
     }});
-    function wireChip(id, prop, extra) {{
+    function wireToggle(id, prop, extra) {{
       document.getElementById(id).addEventListener("click", e => {{
         state[prop] = !state[prop];
         e.currentTarget.classList.toggle("active", state[prop]);
         if (extra) extra();
-        renderCards();
+        renderList();
       }});
     }}
-    wireChip("microChip", "microOnly", () => {{ if (state.microOnly && state.simMargin >= 10) setBudgetAndLev(5, state.simLev); }});
-    wireChip("sniperChip", "sniperOnly");
-    wireChip("safeChip", "safeOnly");
-    wireChip("posBtChip", "posBtOnly");
-    wireChip("confChip", "confOnly");
-    wireChip("mtfChip", "mtfOnly");
+    wireToggle("microChip", "microOnly", () => {{ if (state.microOnly && state.simMargin >= 10) setMarginAndLev(5, state.simLev); }});
+    wireToggle("safeChip", "safeOnly");
+    wireToggle("posBtChip", "posBtOnly");
+    wireToggle("confChip", "confOnly");
     document.getElementById("clearFiltersBtn").addEventListener("click", window.resetFilters);
-
-    // Drawer Controls
-    document.getElementById("closeDrawerBtn").addEventListener("click", closeDrawer);
-    document.getElementById("drawerBackdrop").addEventListener("click", closeDrawer);
-    document.getElementById("drawerCopyBtn").addEventListener("click", () => {{
-      const s = visibleSignals.find(r => sigKey(r) === state.openKey) || cryptoSignals.find(r => sigKey(r) === state.openKey);
-      if (!s) return;
-      const sim = computeSim(s, state.simLev, state.simMargin);
-      const text = `${{s.direction.toUpperCase()}} ${{s.symbol}} (${{s.strategy}}) | Entry ${{fmtPrice(s.entry_price)}} | SL ${{fmtPrice(s.stop_loss)}} | TP ${{fmtPrice(s.take_profit)}} | $${{state.simMargin}} @ ${{sim.lev}}x (Liq ${{fmtPrice(sim.liqPrice)}}, SL ${{Math.min(100, sim.slRiskPct).toFixed(0)}}% margin)`;
-      navigator.clipboard?.writeText(text).then(() => toast("Trade plan copied"));
+    document.getElementById("mobileBackBtn").addEventListener("click", () => {{
+      document.getElementById("detailPane").classList.remove("mobile-open");
     }});
 
+    // Keyboard navigation: Up/Down or j/k to scan setups, / to search
     document.addEventListener("keydown", e => {{
       const tag = (e.target && e.target.tagName) || "";
-      if (e.key === "Escape") closeDrawer();
       if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
       if (e.key === "/") {{
         e.preventDefault();
         document.getElementById("searchInput").focus();
+        return;
+      }}
+      if (state.view === "signals" && visibleSignals.length) {{
+        const curIdx = visibleSignals.findIndex(s => sigKey(s) === state.selectedKey);
+        if (e.key === "ArrowDown" || e.key === "j") {{
+          e.preventDefault();
+          selectRow(Math.min(visibleSignals.length - 1, Math.max(0, curIdx + 1)), false);
+        }} else if (e.key === "ArrowUp" || e.key === "k") {{
+          e.preventDefault();
+          selectRow(Math.max(0, curIdx - 1), false);
+        }}
       }}
     }});
 
-    renderChrome();
-    syncBudgetRail();
+    renderTopChrome();
+    syncSizingBar();
     populateStrategySelect();
-    renderCards();
-    renderBacktestLab();
+    renderList();
+    renderBacktests();
     renderPolymarket();
 
     setTimeout(() => location.reload(), {update_min} * 60 * 1000);
