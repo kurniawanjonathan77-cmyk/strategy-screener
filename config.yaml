@@ -77,13 +77,15 @@ strategies:
     weight: 1.0
     params:
       rsi_period: 14
-      rsi_oversold: 30
-      rsi_overbought: 70
+      rsi_oversold: 34
+      rsi_overbought: 66
       bb_period: 20
       bb_std: 2.0
       zscore_period: 20
-      zscore_threshold: 2.0
-    min_score: 0.6
+      zscore_threshold: 1.5
+      atr_sl_mult: 2.0
+      rr_target: 1.45
+    min_score: 0.55
 
   momentum:
     enabled: true
@@ -93,28 +95,33 @@ strategies:
       ema_slow: 26
       macd_signal: 9
       roc_period: 10
-      roc_threshold: 0.02
+      roc_threshold: 0.015
+      atr_sl_mult: 2.0
+      rr_target: 1.5
     min_score: 0.55
 
   breakout:
     enabled: true
-    weight: 0.8
+    weight: 0.9
     params:
       donchian_period: 20
-      volume_multiplier: 1.5
+      volume_multiplier: 1.4
       atr_period: 14
       atr_multiplier: 2.0
+      rr_target: 1.55
     min_score: 0.55
 
   volatility:
     enabled: true
-    weight: 0.7
+    weight: 0.8
     params:
       keltner_period: 20
       keltner_multiplier: 2.0
       atr_period: 14
       squeeze_threshold: 0.05
-    min_score: 0.5
+      atr_sl_mult: 1.9
+      rr_target: 1.5
+    min_score: 0.55
 
   trend_following:
     enabled: true
@@ -124,34 +131,39 @@ strategies:
       ema_fast: 20
       ema_slow: 50
       adx_period: 14
-      adx_threshold: 25
+      adx_threshold: 22
       atr_period: 14
-      atr_multiplier: 2.5
+      atr_multiplier: 2.0
+      rr_target: 1.55
     min_score: 0.55
 
   volume_breakout:
     enabled: true
-    weight: 0.9
+    weight: 1.0
     params:
       volume_lookback: 20
-      volume_multiplier: 3.0
-      price_change_threshold: 0.03
+      volume_multiplier: 2.0
+      price_change_threshold: 0.015
       vwap_period: 20
       rsi_period: 14
       rsi_max_entry: 70
-    min_score: 0.5
+      atr_sl_mult: 1.9
+      rr_target: 1.55
+    min_score: 0.55
 
   mean_reversion_scalp:
     enabled: true
-    weight: 0.6
+    weight: 0.8
     params:
       bb_period: 20
-      bb_std: 2.5
+      bb_std: 2.2
       rsi_period: 7
-      rsi_extreme_low: 20
-      rsi_extreme_high: 80
+      rsi_extreme_low: 25
+      rsi_extreme_high: 75
       holding_periods: 12
-    min_score: 0.5
+      atr_sl_mult: 1.8
+      rr_target: 1.4
+    min_score: 0.55
 
   high_lev_sniper:
     enabled: true
@@ -162,12 +174,13 @@ strategies:
       ema_fast: 9
       ema_mid: 21
       ema_slow: 50
+      ema_htf: 200                 # 1h macro trend gate on 15m candles
       rsi_period: 7
       vwap_period: 24
-      atr_sl_mult: 1.25
-      min_sl_pct: 0.004            # 0.4% tight min SL
-      max_sl_pct: 0.015            # 1.5% tight max SL (safe for 20x-50x+)
-      rr_target: 2.4
+      atr_sl_mult: 1.8
+      min_sl_pct: 0.008            # 0.8% noise-proof tight SL
+      max_sl_pct: 0.022            # 2.2% max SL (safe for 20x-35x)
+      rr_target: 1.55
     min_score: 0.55
 
 # === Backtest ===
@@ -175,6 +188,8 @@ backtest:
   max_symbols: 40                 # Walk-forward top N liquid symbols per run
   fee_round_trip_pct: 0.0008      # 0.08% taker fee + slippage estimate
   trade_notional_usd: 1000.0      # Normalized per-trade notional USD
+  breakeven_at_r: 0.9             # Move SL to breakeven (+0.15%) after reaching +0.9R
+  breakeven_lock_pct: 0.0015
   simulate_leverages: [5, 10, 20, 50]
 
   walk_forward:

@@ -1,4 +1,4 @@
-"""Trend Following Strategy - EMA Trend + ADX + ATR Trailing"""
+"""Trend Following Strategy - Confirmed Pullback Bounce + ADX + ATR-Scaled Realistic R:R"""
 
 from typing import Optional
 
@@ -11,13 +11,14 @@ from src.strategies.base import BaseStrategy, Signal, add_common_indicators, saf
 class TrendFollowingStrategy(BaseStrategy):
     def __init__(self, config: dict):
         super().__init__("trend_following", config)
-        self.ema_trend = self.params.get("ema_trend", 200)
-        self.ema_fast = self.params.get("ema_fast", 20)
-        self.ema_slow = self.params.get("ema_slow", 50)
-        self.adx_period = self.params.get("adx_period", 14)
-        self.adx_threshold = self.params.get("adx_threshold", 25)
-        self.atr_period = self.params.get("atr_period", 14)
-        self.atr_multiplier = self.params.get("atr_multiplier", 2.5)
+        self.ema_trend = int(self.params.get("ema_trend", 200))
+        self.ema_fast = int(self.params.get("ema_fast", 20))
+        self.ema_slow = int(self.params.get("ema_slow", 50))
+        self.adx_period = int(self.params.get("adx_period", 14))
+        self.adx_threshold = float(self.params.get("adx_threshold", 22))
+        self.atr_period = int(self.params.get("atr_period", 14))
+        self.atr_multiplier = float(self.params.get("atr_multiplier", 2.0))
+        self.rr_target = float(self.params.get("rr_target", 1.55))
 
     def calculate_indicators(self, df: pd.DataFrame) -> pd.DataFrame:
         df = add_common_indicators(df)
@@ -30,19 +31,37 @@ class TrendFollowingStrategy(BaseStrategy):
         df[fast_col] = df["close"].ewm(span=self.ema_fast, adjust=False).mean()
         df[slow_col] = df["close"].ewm(span=self.ema_slow, adjust=False).mean()
 
-        df["trend_up"] = (df["close"] > df[trend_col]) & (df[fast_col] > df[slow_col])
-        df["trend_down"] = (df["close"] < df[trend_col]) & (df[fast_col] < df[slow_col])
+        df["ema_slow_rising"] = df[slow_col] > df[slow_col].shift(5)
+        df["ema_slow_falling"] = df[slow_col] < df[slow_col].shift(5)
 
-        df["pullback_long"] = (
-            df["trend_up"] & (df["close"] < df[fast_col]) & (df["close"] > df[slow_col])
+        df["trend_up"] = (
+            (df["close"] > df[trend_col])
+            & (df[fast_col] > df[slow_col])
+            & (df[slow_col] > df[trend_col])
+            & df["ema_slow_rising"]
         )
-        df["pullback_short"] = (
-            df["trend_down"] & (df["close"] > df[fast_col]) & (df["close"] < df[slow_col])
+        df["trend_down"] = (
+            (df["close"] < df[trend_col])
+            & (df[fast_col] < df[slow_col])
+            & (df[slow_col] < df[trend_col])
+            & df["ema_slow_falling"]
         )
 
-        df["trailing_stop_long"] = df["close"] - df["atr_14"] * self.atr_multiplier
-        df["trailing_stop_short"] = df["close"] + df["atr_14"] * self.atr_multiplier
-
+        # Confirmed bounce off EMA20 pullback (prev dipped to EMA20, current closes strong above EMA20)
+        df["pullback_bounce_long"] = (
+            df["trend_up"]
+            & (df["low"].shift(1) <= df[fast_col].shift(1) * 1.005)
+            & (df["close"] > df[fast_col])
+            & (df["close"] > df["open"])
+            & (df["close"] > df["close"].shift(1))
+        )
+        df["pullback_bounce_short"] = (
+            df["trend_down"]
+            & (df["high"].shift(1) >= df[fast_col].shift(1) * 0.995)
+            & (df["close"] < df[fast_col])
+            & (df["close"] < df["open"])
+            & (df["close"] < df["close"].shift(1))
+        )
         return df
 
     def _calculate_adx(self, df: pd.DataFrame) -> pd.DataFrame:
@@ -85,70 +104,65 @@ class TrendFollowingStrategy(BaseStrategy):
         latest = df.iloc[-1]
         prev = df.iloc[-2]
 
-        current_price = safe_float(latest["close"])
-        if current_price <= 0:
+        price = safe_float(latest["close"])
+        if price <= 0:
             return None
 
         adx = safe_float(latest.get("adx", 0.0))
         prev_adx = safe_float(prev.get("adx", 0.0))
         plus_di = safe_float(latest.get("plus_di", 0.0))
         minus_di = safe_float(latest.get("minus_di", 0.0))
+        rsi = safe_float(latest.get("rsi_14", 50.0), 50.0)
+        atr = safe_float(latest.get("atr_14", price * 0.015), price * 0.015)
 
         if adx < self.adx_threshold:
             return None
 
         trend_up = safe_bool(latest.get("trend_up", False))
         trend_down = safe_bool(latest.get("trend_down", False))
-        pullback_long = safe_bool(latest.get("pullback_long", False))
-        pullback_short = safe_bool(latest.get("pullback_short", False))
+        bounce_long = safe_bool(latest.get("pullback_bounce_long", False))
+        bounce_short = safe_bool(latest.get("pullback_bounce_short", False))
 
         long_score = 0
         short_score = 0
         reasons = []
 
-        if trend_up and pullback_long and plus_di > minus_di:
-            long_score += 3
-            reasons.append(f"Uptrend pullback (ADX={adx:.0f})")
-
-        if trend_down and pullback_short and minus_di > plus_di:
-            short_score += 3
-            reasons.append(f"Downtrend pullback (ADX={adx:.0f})")
-
-        if trend_up and current_price > safe_float(prev["high"]) and plus_di > minus_di:
-            long_score += 2
-            reasons.append("Trend continuation breakout")
-        if trend_down and current_price < safe_float(prev["low"]) and minus_di > plus_di:
-            short_score += 2
-            reasons.append("Downtrend continuation")
-
-        if safe_float(latest.get("volume_ratio", 1.0), 1.0) > 1.2:
-            if long_score > short_score:
+        if trend_up and plus_di > minus_di and 42 <= rsi <= 68:
+            if bounce_long:
+                long_score += 3
+                reasons.append(f"Confirmed EMA20 pullback bounce (ADX={adx:.0f})")
+            elif price > safe_float(prev["high"]) and safe_float(latest.get("volume_ratio", 1.0)) >= 1.2:
+                long_score += 2
+                reasons.append(f"Uptrend breakout continuation (ADX={adx:.0f})")
+            if adx > prev_adx:
                 long_score += 1
-            elif short_score > long_score:
-                short_score += 1
-            reasons.append("Volume confirmation")
+                reasons.append("ADX rising")
 
-        if adx > prev_adx:
-            if long_score > short_score:
-                long_score += 1
-            elif short_score > long_score:
+        if trend_down and minus_di > plus_di and 32 <= rsi <= 58:
+            if bounce_short:
+                short_score += 3
+                reasons.append(f"Confirmed EMA20 pullback rejection (ADX={adx:.0f})")
+            elif price < safe_float(prev["low"]) and safe_float(latest.get("volume_ratio", 1.0)) >= 1.2:
+                short_score += 2
+                reasons.append(f"Downtrend continuation (ADX={adx:.0f})")
+            if adx > prev_adx:
                 short_score += 1
-            reasons.append("ADX rising")
+                reasons.append("ADX rising")
 
-        if long_score >= 2 and long_score > short_score:
+        if long_score >= 3 and long_score > short_score:
             direction = "long"
-            confidence = min(0.85, 0.5 + long_score * 0.1)
-            entry = current_price
-            raw_stop = safe_float(latest.get("trailing_stop_long", current_price * 0.95), current_price * 0.95)
-            stop = raw_stop if 0 < raw_stop < entry * 0.995 else current_price * 0.95
-            target = current_price * 1.15
-        elif short_score >= 2 and short_score > long_score:
+            confidence = min(0.88, 0.52 + long_score * 0.08)
+            entry = price
+            sl_dist = max(price * 0.018, min(price * 0.05, atr * self.atr_multiplier))
+            stop = entry - sl_dist
+            target = entry + sl_dist * self.rr_target
+        elif short_score >= 3 and short_score > long_score:
             direction = "short"
-            confidence = min(0.85, 0.5 + short_score * 0.1)
-            entry = current_price
-            raw_stop = safe_float(latest.get("trailing_stop_short", current_price * 1.05), current_price * 1.05)
-            stop = raw_stop if raw_stop > entry * 1.005 else current_price * 1.05
-            target = current_price * 0.85
+            confidence = min(0.88, 0.52 + short_score * 0.08)
+            entry = price
+            sl_dist = max(price * 0.018, min(price * 0.05, atr * self.atr_multiplier))
+            stop = entry + sl_dist
+            target = entry - sl_dist * self.rr_target
         else:
             return None
 
@@ -170,8 +184,6 @@ class TrendFollowingStrategy(BaseStrategy):
                 "minus_di": round(minus_di, 1),
                 "trend_up": bool(trend_up),
                 "trend_down": bool(trend_down),
-                "pullback_long": bool(pullback_long),
-                "pullback_short": bool(pullback_short),
                 "ema_trend": round(safe_float(latest.get(f"ema_{self.ema_trend}", 0.0)), 6),
                 "reasons": reasons,
                 "long_score": int(long_score),

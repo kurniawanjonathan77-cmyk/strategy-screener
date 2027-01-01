@@ -1,4 +1,4 @@
-"""Walk-Forward Backtest Engine (1h & 15m Timeframes + Intra-Trade MAE High-Leverage Simulation)"""
+"""Walk-Forward Backtest Engine (1h & 15m + Breakeven Protection + Intra-Trade MAE Leverage Sim)"""
 
 from typing import Dict, List, Optional, Tuple
 
@@ -27,6 +27,9 @@ class WalkForwardBacktest:
         self.fee_pct = self.config.get("fee_round_trip_pct", 0.0008)
         self.notional_usd = self.config.get("trade_notional_usd", 1000.0)
         self.sim_leverages = self.config.get("simulate_leverages", [5, 10, 20, 50])
+        # Move SL to breakeven (+0.15% to cover fees) after trade reaches +0.9R unrealized profit
+        self.breakeven_at_r = float(self.config.get("breakeven_at_r", 0.9))
+        self.breakeven_lock_pct = float(self.config.get("breakeven_lock_pct", 0.0015))
 
         self.min_trades = self.metrics_config["min_trades"]
         self.max_dd = self.metrics_config["max_drawdown"]
@@ -44,7 +47,6 @@ class WalkForwardBacktest:
     ) -> Optional[Dict]:
         """Run walk-forward backtest on 1h or 15m OHLCV data, including leveraged liquidation sim."""
         if timeframe == "15m":
-            # 1000 bars of 15m ≈ 10.4 days -> use 2d train / 2d test / 2d step
             bars_per_day = 96
             train_window = 2 * bars_per_day
             test_window = 2 * bars_per_day
@@ -118,7 +120,7 @@ class WalkForwardBacktest:
         end_idx: int,
         symbol: str,
     ) -> List[Dict]:
-        """Simulate trades over df_ind[start_idx:end_idx] while tracking intra-trade MAE."""
+        """Simulate trades over df_ind[start_idx:end_idx] with causal breakeven protection & MAE tracking."""
         trades: List[Dict] = []
         direction: Optional[str] = None
         entry_price = 0.0
@@ -126,22 +128,23 @@ class WalkForwardBacktest:
         stop_loss_pct = 0.05
         take_profit_pct = 0.10
         max_adverse_dec = 0.0
+        breakeven_armed = False
 
         for idx in range(start_idx + 1, end_idx):
             current = df_ind.iloc[idx]
 
             if direction is not None:
-                # Update intra-candle Max Adverse Excursion before checking exit
                 adverse = self._bar_adverse_excursion(direction, entry_price, current)
                 if adverse > max_adverse_dec:
                     max_adverse_dec = adverse
 
+                # Check exit against the stop active at the start of this bar (zero intra-bar lookahead)
+                active_sl_pct = -self.breakeven_lock_pct if breakeven_armed else stop_loss_pct
                 exit_price, exit_reason = self._check_exit(
-                    direction, entry_price, current, stop_loss_pct, take_profit_pct
+                    direction, entry_price, current, active_sl_pct, take_profit_pct, breakeven_armed
                 )
+
                 if exit_price is not None:
-                    # Cap MAE at SL distance if SL was triggered (assumes stop order fills at SL
-                    # unless liquidation occurred even earlier inside the same candle)
                     gross_ret = (
                         (exit_price - entry_price) / entry_price
                         if direction == "long"
@@ -157,7 +160,11 @@ class WalkForwardBacktest:
                         notional_usd=self.notional_usd,
                         fee_pct=self.fee_pct,
                     )
-                    effective_mae = min(max_adverse_dec, stop_loss_pct) if exit_reason == "stop_loss" else max_adverse_dec
+                    effective_mae = (
+                        min(max_adverse_dec, stop_loss_pct)
+                        if exit_reason == "stop_loss"
+                        else max_adverse_dec
+                    )
                     trades.append(
                         {
                             "symbol": symbol,
@@ -177,7 +184,16 @@ class WalkForwardBacktest:
                     )
                     direction = None
                     max_adverse_dec = 0.0
+                    breakeven_armed = False
                     continue
+
+                # If trade survived this bar and reached +breakeven_at_r * SL distance, arm BE for NEXT bar
+                if not breakeven_armed and self.breakeven_at_r > 0:
+                    be_trigger = stop_loss_pct * self.breakeven_at_r
+                    if direction == "long" and float(current["high"]) >= entry_price * (1.0 + be_trigger):
+                        breakeven_armed = True
+                    elif direction == "short" and float(current["low"]) <= entry_price * (1.0 - be_trigger):
+                        breakeven_armed = True
 
             window_slice = df_ind.iloc[: idx + 1]
             signal = strategy.generate_signal(window_slice, symbol, precomputed=True)
@@ -189,6 +205,7 @@ class WalkForwardBacktest:
                 stop_loss_pct = abs(signal.stop_loss - entry_price) / entry_price
                 take_profit_pct = abs(signal.take_profit - entry_price) / entry_price
                 max_adverse_dec = 0.0
+                breakeven_armed = False
 
         if direction is not None:
             last = df_ind.iloc[end_idx - 1]
@@ -243,22 +260,24 @@ class WalkForwardBacktest:
         current: pd.Series,
         sl_pct: float,
         tp_pct: float,
+        is_breakeven: bool = False,
     ) -> Tuple[Optional[float], str]:
         high = float(current["high"])
         low = float(current["low"])
+        stop_label = "breakeven" if is_breakeven else "stop_loss"
 
         if direction == "long":
             stop_price = entry * (1.0 - sl_pct)
             target_price = entry * (1.0 + tp_pct)
             if low <= stop_price:
-                return stop_price, "stop_loss"
+                return stop_price, stop_label
             if high >= target_price:
                 return target_price, "take_profit"
         else:
             stop_price = entry * (1.0 + sl_pct)
             target_price = entry * (1.0 - tp_pct)
             if high >= stop_price:
-                return stop_price, "stop_loss"
+                return stop_price, stop_label
             if low <= target_price:
                 return target_price, "take_profit"
 

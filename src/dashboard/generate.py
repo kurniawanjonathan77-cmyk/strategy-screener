@@ -1098,6 +1098,9 @@ def generate_html(payload: Dict) -> str:
       const sl = Number(s.stop_loss || 0);
       const tp = Number(s.take_profit || 0);
       const liq = Number(sim.liqPrice || 0);
+      const beTrigger = s.direction === "long"
+        ? entry + Math.abs(entry - sl) * 0.9
+        : entry - Math.abs(entry - sl) * 0.9;
       const pts = [entry, sl, tp, liq].filter(x => x > 0);
       const minP = Math.min(...pts);
       const maxP = Math.max(...pts);
@@ -1145,7 +1148,7 @@ def generate_html(payload: Dict) -> str:
             </div>
           </div>
 
-          <div class="price-grid">
+          <div class="price-grid" style="grid-template-columns:repeat(2,1fr)">
             <div class="price-cell">
               <div class="price-cell-k">Entry</div>
               <div class="price-cell-v">${{fmtPrice(entry)}}</div>
@@ -1155,7 +1158,11 @@ def generate_html(payload: Dict) -> str:
               <div class="price-cell-v neg">${{fmtPrice(sl)}}</div>
             </div>
             <div class="price-cell">
-              <div class="price-cell-k">Take Profit (+${{sim.tpDistPct.toFixed(2)}}%)</div>
+              <div class="price-cell-k">TP1 · Move SL to BE (0.9R)</div>
+              <div class="price-cell-v warn">${{fmtPrice(beTrigger)}}</div>
+            </div>
+            <div class="price-cell">
+              <div class="price-cell-k">TP2 · Final Target (+${{sim.tpDistPct.toFixed(2)}}%)</div>
               <div class="price-cell-v pos">${{fmtPrice(tp)}}</div>
             </div>
           </div>
