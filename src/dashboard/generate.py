@@ -542,19 +542,161 @@ def generate_html(payload: Dict) -> str:
     }}
     .toast.show {{ opacity: 1; }}
 
+    /* Mobile-only helpers (hidden on desktop) */
+    .mobile-ctrl-bar {{ display: none; }}
+    .mobile-list {{ display: none; }}
+    .detail-mobile-bar {{
+      display: none;
+      position: sticky; top: 0; z-index: 15;
+      height: 46px; padding: 0 14px;
+      background: var(--bg); border-bottom: 1px solid var(--line);
+      align-items: center; justify-content: space-between; gap: 10px;
+    }}
+    .detail-mobile-back {{
+      font-size: 0.9rem; font-weight: 500; color: var(--ink);
+      padding: 6px 4px; min-height: 36px; display: inline-flex; align-items: center; gap: 4px;
+    }}
+    .detail-mobile-sym {{ font-size: 0.92rem; font-weight: 600; }}
+
+    body.sheet-open {{ overflow: hidden; }}
+
     @media (max-width: 960px) {{
-      .topbar {{ padding: 0 12px; }}
-      .btc-readout {{ display: none; }}
-      .desk-bar {{ padding: 0 12px; }}
+      .topbar {{ padding: 0 14px; }}
+      .desk-bar {{ padding: 0 14px; }}
+      .lev-tabs {{
+        width: 100%;
+        scrollbar-width: none;
+        -webkit-overflow-scrolling: touch;
+      }}
+      .lev-tabs::-webkit-scrollbar {{ display: none; }}
       .split-desk {{ grid-template-columns: 1fr; height: auto; min-height: 0; }}
       .list-pane {{ border-right: none; height: auto; overflow: visible; }}
       .detail-pane {{
-        position: fixed; inset: 0; z-index: 60;
+        position: fixed; inset: 0; z-index: 70;
         transform: translateX(100%); transition: transform 0.2s ease;
+        -webkit-overflow-scrolling: touch;
       }}
       .detail-pane.mobile-open {{ transform: translateX(0); }}
-      .detail-mobile-back {{ display: block; }}
+      .detail-mobile-bar {{ display: flex; }}
+      .detail-inner {{
+        padding: 14px 16px calc(28px + env(safe-area-inset-bottom, 0px));
+        gap: 18px;
+      }}
       .charts-2col {{ grid-template-columns: 1fr; }}
+    }}
+
+    @media (max-width: 768px) {{
+      /* 2-row clean native mobile header: zero clipping */
+      .topbar {{
+        height: auto; padding: 0;
+        flex-wrap: wrap; gap: 0;
+      }}
+      .topbar-left {{
+        display: contents;
+      }}
+      .wordmark {{
+        order: 1; padding: 10px 0 10px 14px; font-size: 0.95rem;
+      }}
+      .topbar-right {{
+        order: 2; padding: 8px 14px 8px 0; gap: 10px; margin-left: auto;
+      }}
+      .btc-readout .faint {{ display: none; }}
+      #scanTimestamp {{ display: none; }}
+      .nav-tabs {{
+        order: 3; width: 100%; height: 40px;
+        border-top: 1px solid var(--line);
+        padding: 0 8px; gap: 0;
+      }}
+      .nav-tab {{
+        flex: 1; justify-content: center; font-size: 0.86rem; padding: 0 4px;
+      }}
+
+      /* Compact mobile leverage + collapsible sizing/filter controls */
+      .desk-bar {{ padding: 0; gap: 0; }}
+      .lev-tabs {{ padding: 0 10px; border-bottom: 1px solid var(--line); }}
+      .lev-tab {{ height: 40px; padding: 0 10px; font-size: 0.84rem; }}
+      .lev-tab .sl-hint {{ display: none; }}
+
+      .mobile-ctrl-bar {{
+        width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+        padding: 8px 14px; background: var(--bg);
+      }}
+      .m-ctrl-btn {{
+        height: 34px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 5px;
+        background: var(--bg-subtle); color: var(--ink); font-size: 0.82rem; font-weight: 500;
+        display: inline-flex; align-items: center; gap: 6px;
+      }}
+      .m-ctrl-btn.open {{ background: var(--inv-bg); color: var(--inv-ink); border-color: var(--inv-bg); }}
+
+      .sizing-bar {{
+        display: none; width: 100%; padding: 10px 14px 12px;
+        background: var(--bg-subtle); border-top: 1px solid var(--line);
+        flex-direction: column; align-items: stretch; gap: 10px;
+      }}
+      .sizing-bar.mobile-open {{ display: flex; }}
+      .sz-group {{ width: 100%; flex-wrap: wrap; justify-content: space-between; gap: 8px; }}
+      .seg-inline {{ flex: 1; min-width: 0; }}
+      .seg-inline button {{ flex: 1; height: 34px; padding: 0 6px; font-size: 0.82rem; }}
+      .num-input {{ width: 76px; height: 34px; font-size: 16px; }}
+      .lev-range {{ flex: 1; width: auto; height: 28px; }}
+
+      .filter-strip {{
+        display: none; padding: 10px 14px 12px;
+        background: var(--bg-subtle);
+      }}
+      .filter-strip.mobile-open {{ display: flex; }}
+      .search-input {{ flex: 1 1 100%; height: 36px; font-size: 16px; background: var(--bg); }}
+      .ctrl-select {{ flex: 1 1 46%; height: 36px; font-size: 14px; }}
+      .toggle-btn {{ height: 34px; padding: 0 11px; font-size: 0.82rem; }}
+      .list-meta {{ width: 100%; justify-content: space-between; padding-top: 2px; }}
+
+      /* Native 2-line mobile watchlist instead of cramped 6-col table */
+      .table-scroll {{ display: none; }}
+      .mobile-list {{ display: block; }}
+      .m-row {{
+        width: 100%; text-align: left;
+        padding: 12px 14px; border-bottom: 1px solid var(--line);
+        display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+        background: var(--bg);
+      }}
+      .m-row:active {{ background: var(--bg-hover); }}
+      .m-row.selected {{ background: var(--bg-selected); box-shadow: inset 2px 0 0 var(--ink); }}
+      .m-row-l {{ min-width: 0; flex: 1; }}
+      .m-row-top {{ display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }}
+      .m-sym {{ font-size: 0.96rem; font-weight: 600; color: var(--ink); }}
+      .m-dir {{ font-size: 0.84rem; font-weight: 600; }}
+      .m-tf {{ font-size: 0.78rem; color: var(--ink-3); }}
+      .m-sub {{
+        margin-top: 3px; font-size: 0.8rem; color: var(--ink-2);
+        display: flex; flex-wrap: wrap; gap: 4px 10px;
+      }}
+      .m-row-r {{ text-align: right; flex-shrink: 0; }}
+      .m-pnl {{ font-size: 0.92rem; font-weight: 600; }}
+      .m-sl {{ font-size: 0.78rem; margin-top: 1px; }}
+      .m-status {{ font-size: 0.76rem; margin-top: 2px; font-weight: 500; }}
+
+      /* Backtests & Polymarket sticky first column on mobile */
+      .page-sheet {{ padding: 16px 14px 44px; }}
+      .sheet-table-wrap {{ -webkit-overflow-scrolling: touch; }}
+      table.sheet-table th:first-child,
+      table.sheet-table td:first-child {{
+        position: sticky; left: 0; z-index: 2;
+        background: var(--bg);
+        border-right: 1px solid var(--line);
+      }}
+      table.sheet-table th:first-child {{ background: var(--bg-subtle); }}
+
+      .notice {{ flex-direction: column; align-items: flex-start; gap: 8px; }}
+      .toast {{ left: 14px; right: 14px; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); text-align: center; }}
+    }}
+
+    @media (max-width: 480px) {{
+      .ledger-2col {{ grid-template-columns: 1fr; }}
+      .det-head {{ flex-direction: column; gap: 10px; }}
+      .det-actions {{ width: 100%; }}
+      .det-actions .btn-flat {{ flex: 1; justify-content: center; height: 36px; }}
+      table.mini-table {{ font-size: 0.77rem; }}
+      table.mini-table td, table.mini-table th {{ padding: 7px 4px; }}
     }}
   </style>
 </head>
@@ -592,7 +734,15 @@ def generate_html(payload: Dict) -> str:
         <button class="lev-tab" data-cls="ultra_100x" type="button">100x Limit <span class="sl-hint">5m</span> <span class="cnt tnum" id="cntCls100">0</span></button>
       </div>
 
-      <div class="sizing-bar">
+      <div class="mobile-ctrl-bar">
+        <button class="m-ctrl-btn tnum" id="mobileSizingBtn" type="button">Margin $5 / Auto</button>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span class="faint tnum" id="mobileCount" style="font-size:.8rem">0</span>
+          <button class="m-ctrl-btn" id="mobileFilterBtn" type="button">Filters</button>
+        </div>
+      </div>
+
+      <div class="sizing-bar" id="sizingBar">
         <div class="sz-group">
           <span class="sz-label">Margin</span>
           <div class="seg-inline" id="marginPresets">
@@ -623,7 +773,7 @@ def generate_html(payload: Dict) -> str:
     <div class="split-desk">
       <!-- Left List -->
       <div class="list-pane">
-        <div class="filter-strip">
+        <div class="filter-strip" id="filterStrip">
           <input class="search-input" id="searchInput" type="text" placeholder="Filter pair, strategy, or pattern (/)" aria-label="Filter setups" />
           <div class="seg-inline" id="dirSeg">
             <button type="button" class="active" data-dir="all">All</button>
@@ -665,11 +815,16 @@ def generate_html(payload: Dict) -> str:
             <tbody id="signalsTbody"></tbody>
           </table>
         </div>
+        <div class="mobile-list" id="mobileList"></div>
       </div>
 
       <!-- Right Pinned Inspector -->
       <aside class="detail-pane" id="detailPane" aria-label="Selected setup details">
-        <button class="detail-mobile-back" id="mobileBackBtn" type="button">Back to setups</button>
+        <div class="detail-mobile-bar">
+          <button class="detail-mobile-back" id="mobileBackBtn" type="button">Back</button>
+          <span class="detail-mobile-sym" id="mobileDetailSym">Setup</span>
+          <button class="btn-flat btn-primary" style="height:30px;padding:0 10px" type="button" onclick="copySelectedPlan()">Copy</button>
+        </div>
         <div class="detail-inner" id="detailBody">
           <div class="empty-state">Select a setup on the left to inspect levels, sizing, and technicals.</div>
         </div>
@@ -912,6 +1067,8 @@ def generate_html(payload: Dict) -> str:
       if (document.activeElement !== mIn) mIn.value = state.simMargin;
       document.getElementById("levSlider").value = state.simLev;
       document.getElementById("levReadout").textContent = state.simLev === 0 ? "Auto" : state.simLev + "x";
+      const mBtn = document.getElementById("mobileSizingBtn");
+      if (mBtn) mBtn.textContent = `Margin $${{state.simMargin}} / ${{state.simLev === 0 ? "Auto" : state.simLev + "x"}}`;
 
       document.querySelectorAll("#marginPresets button").forEach(b => {{
         b.classList.toggle("active", Number(b.dataset.m) === state.simMargin);
@@ -964,10 +1121,17 @@ def generate_html(payload: Dict) -> str:
 
       visibleSignals = list;
       document.getElementById("resultsCount").textContent = `${{list.length}} / ${{cryptoSignals.length}}`;
+      const mCount = document.getElementById("mobileCount");
+      if (mCount) mCount.textContent = `${{list.length}} setups`;
+      const activeFilters = (state.search ? 1 : 0) + (state.direction !== "all" ? 1 : 0) + (state.strategy !== "all" ? 1 : 0) + (state.microOnly ? 1 : 0) + (state.safeOnly ? 1 : 0) + (state.posBtOnly ? 1 : 0) + (state.confOnly ? 1 : 0);
+      const mfBtn = document.getElementById("mobileFilterBtn");
+      if (mfBtn) mfBtn.textContent = activeFilters ? `Filters (${{activeFilters}})` : "Filters";
       const tbody = document.getElementById("signalsTbody");
+      const mList = document.getElementById("mobileList");
 
       if (!list.length) {{
         tbody.innerHTML = `<tr><td colspan="6" class="empty-state">No setups match these filters. <button class="text-link" type="button" onclick="resetFilters()">Reset filters</button></td></tr>`;
+        if (mList) mList.innerHTML = `<div class="empty-state">No setups match these filters.<br><button class="text-link" style="margin-top:8px" type="button" onclick="resetFilters()">Reset filters</button></div>`;
         state.selectedKey = null;
         renderDetail();
         return;
@@ -1029,6 +1193,51 @@ def generate_html(payload: Dict) -> str:
         `;
       }}).join("");
 
+      if (mList) {{
+        mList.innerHTML = list.map((s, idx) => {{
+          const meta = s.metadata || {{}};
+          const tf = meta.timeframe || "1h";
+          const chg = Number(meta.change_24h_pct || 0);
+          const isLong = s.direction === "long";
+          const isLimit = (meta.entry_type || meta.futures?.entry_type) === "limit";
+          const sim = computeSim(s, state.simLev, state.simMargin);
+          const base = s.symbol.replace(/(USDT|USDC)$/, "");
+          const selected = sigKey(s) === state.selectedKey;
+          const stText = sim.isMismatch
+            ? `<span class="neg">Mismatch (${{esc(sim.clsShort)}})</span>`
+            : !sim.meetsMinOrder
+            ? `<span class="warn">Min $${{sim.minNotional}}</span>`
+            : sim.status === "safe"
+            ? `<span class="pos">${{sim.lev}}x safe</span>`
+            : sim.status === "tight"
+            ? `<span class="warn">${{sim.lev}}x tight</span>`
+            : `<span class="neg">${{sim.lev}}x liq &lt; SL</span>`;
+          return `
+            <button type="button" class="m-row ${{selected ? "selected" : ""}}" onclick="selectRow(${{idx}}, true)">
+              <div class="m-row-l">
+                <div class="m-row-top">
+                  <span class="m-sym">${{esc(base)}}</span>
+                  <span class="m-dir ${{isLong ? "pos" : "neg"}}">${{isLong ? "Long" : "Short"}}</span>
+                  <span class="m-tf">${{esc(tf)}}</span>
+                  ${{isLimit ? `<span class="tag-outline">Limit</span>` : ""}}
+                  <span class="m-tf tnum">${{chg >= 0 ? "+" : ""}}${{chg.toFixed(1)}}%</span>
+                </div>
+                <div class="m-sub tnum">
+                  <span>${{esc(fmtStrat(s.strategy))}}</span>
+                  <span>Entry ${{fmtPrice(s.entry_price)}}</span>
+                  <span>SL -${{sim.slDistPct.toFixed(2)}}%</span>
+                </div>
+              </div>
+              <div class="m-row-r tnum">
+                <div class="m-pnl pos">${{sim.netTpUsd >= 0 ? "+" : ""}}$${{sim.netTpUsd.toFixed(2)}}</div>
+                <div class="m-sl neg">-$${{Math.abs(sim.netSlUsd).toFixed(2)}}</div>
+                <div class="m-status">${{stText}}</div>
+              </div>
+            </button>
+          `;
+        }}).join("");
+      }}
+
       renderDetail();
     }}
 
@@ -1063,10 +1272,13 @@ def generate_html(payload: Dict) -> str:
     function renderDetail() {{
       const box = document.getElementById("detailBody");
       const s = visibleSignals.find(r => sigKey(r) === state.selectedKey);
+      const mSym = document.getElementById("mobileDetailSym");
       if (!s) {{
+        if (mSym) mSym.textContent = "Setup";
         box.innerHTML = `<div class="empty-state">Select a setup on the left to inspect levels, sizing, and technicals.</div>`;
         return;
       }}
+      if (mSym) mSym.textContent = s.symbol;
 
       const meta = s.metadata || {{}};
       const fut = meta.futures || {{}};
@@ -1234,11 +1446,20 @@ def generate_html(payload: Dict) -> str:
       if (!s) return;
       state.selectedKey = sigKey(s);
       document.querySelectorAll("#signalsTbody tr").forEach((tr, i) => tr.classList.toggle("selected", i === idx));
+      document.querySelectorAll("#mobileList .m-row").forEach((el, i) => el.classList.toggle("selected", i === idx));
       renderDetail();
       if (openMobile && window.innerWidth <= 960) {{
-        document.getElementById("detailPane").classList.add("mobile-open");
+        const pane = document.getElementById("detailPane");
+        pane.scrollTop = 0;
+        pane.classList.add("mobile-open");
+        document.body.classList.add("sheet-open");
       }}
     }};
+
+    function closeMobileSheet() {{
+      document.getElementById("detailPane").classList.remove("mobile-open");
+      document.body.classList.remove("sheet-open");
+    }}
 
     window.setMarginAndLev = function(margin, lev) {{
       state.simMargin = Math.max(1, Math.min(1000000, Number(margin) || 5));
@@ -1256,6 +1477,7 @@ def generate_html(payload: Dict) -> str:
       else state.simLev = 0;
       syncSizingBar();
       renderList();
+      closeMobileSheet();
     }};
 
     window.applyMicroPlan = function() {{
@@ -1292,6 +1514,7 @@ def generate_html(payload: Dict) -> str:
       ["microChip", "safeChip", "posBtChip", "confChip"].forEach(id => document.getElementById(id).classList.remove("active"));
       syncSizingBar();
       renderList();
+      closeMobileSheet();
     }};
 
     function renderBacktests() {{
@@ -1497,9 +1720,34 @@ def generate_html(payload: Dict) -> str:
     wireToggle("posBtChip", "posBtOnly");
     wireToggle("confChip", "confOnly");
     document.getElementById("clearFiltersBtn").addEventListener("click", window.resetFilters);
-    document.getElementById("mobileBackBtn").addEventListener("click", () => {{
-      document.getElementById("detailPane").classList.remove("mobile-open");
-    }});
+    document.getElementById("mobileBackBtn").addEventListener("click", closeMobileSheet);
+
+    const mobileSizingBtn = document.getElementById("mobileSizingBtn");
+    const mobileFilterBtn = document.getElementById("mobileFilterBtn");
+    if (mobileSizingBtn) {{
+      mobileSizingBtn.addEventListener("click", () => {{
+        const sb = document.getElementById("sizingBar");
+        const fs = document.getElementById("filterStrip");
+        const open = sb.classList.toggle("mobile-open");
+        mobileSizingBtn.classList.toggle("open", open);
+        if (open && fs) {{
+          fs.classList.remove("mobile-open");
+          mobileFilterBtn?.classList.remove("open");
+        }}
+      }});
+    }}
+    if (mobileFilterBtn) {{
+      mobileFilterBtn.addEventListener("click", () => {{
+        const fs = document.getElementById("filterStrip");
+        const sb = document.getElementById("sizingBar");
+        const open = fs.classList.toggle("mobile-open");
+        mobileFilterBtn.classList.toggle("open", open);
+        if (open && sb) {{
+          sb.classList.remove("mobile-open");
+          mobileSizingBtn?.classList.remove("open");
+        }}
+      }});
+    }}
 
     // Keyboard navigation: Up/Down or j/k to scan setups, / to search
     document.addEventListener("keydown", e => {{
