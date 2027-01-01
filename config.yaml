@@ -153,11 +153,29 @@ strategies:
       holding_periods: 12
     min_score: 0.5
 
+  high_lev_sniper:
+    enabled: true
+    weight: 1.1
+    params:
+      timeframe: "15m"
+      max_symbols: 30              # Top 30 liquid perpetual pairs
+      ema_fast: 9
+      ema_mid: 21
+      ema_slow: 50
+      rsi_period: 7
+      vwap_period: 24
+      atr_sl_mult: 1.25
+      min_sl_pct: 0.004            # 0.4% tight min SL
+      max_sl_pct: 0.015            # 1.5% tight max SL (safe for 20x-50x+)
+      rr_target: 2.4
+    min_score: 0.55
+
 # === Backtest ===
 backtest:
   max_symbols: 40                 # Walk-forward top N liquid symbols per run
   fee_round_trip_pct: 0.0008      # 0.08% taker fee + slippage estimate
   trade_notional_usd: 1000.0      # Normalized per-trade notional USD
+  simulate_leverages: [5, 10, 20, 50]
 
   walk_forward:
     train_window_days: 15
@@ -175,10 +193,11 @@ backtest:
 
 # === Screening ===
 screening:
-  top_n: 40
+  top_n: 50
   min_confidence: 0.5
   min_risk_reward: 1.3
   max_spread_pct: 5.0
+  positive_backtest_only: false    # Can also toggle live in dashboard
 
   default_stop_loss_pct: 0.05
   default_take_profit_pct: 0.10
@@ -188,11 +207,13 @@ screening:
 futures:
   enabled: true
   default_leverage: 1
-  max_leverage: 5
-  margin_mode: "isolated"         # isolated / cross
-  liq_buffer_pct: 0.10            # 10% buffer from SL to liquidation price
-  position_size_pct: 0.02         # 2% of portfolio per trade
-  portfolio_value_usdt: 1000      # Base portfolio for position sizing
+  max_leverage: 25                 # Max suggested leverage for 1h strategies
+  sniper_max_leverage: 50          # Max suggested leverage for 15m tight-SL sniper
+  leverage_tiers: [5, 10, 20, 50, 100]
+  margin_mode: "isolated"          # isolated / cross
+  liq_buffer_pct: 0.10             # 10% safety buffer from SL to liquidation price
+  position_size_pct: 0.02          # 2% of portfolio per trade
+  portfolio_value_usdt: 1000       # Base portfolio for position sizing
 
   # Fallback funding rate estimates (8h rate) when symbol is absent from live feeds
   funding_rates:

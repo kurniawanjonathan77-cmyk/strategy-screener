@@ -1,17 +1,34 @@
-"""Futures Analysis Module - Leverage, Liquidation, Margin, Live Funding Rates & Open Interest"""
+"""Futures Analysis Module - Multi-Tier Leverage Matrix (5x-100x), Liquidation Safety, Live Funding & OI"""
 
-from dataclasses import dataclass
-from typing import Optional
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional
 
 from src.strategies.base import round_price
 
 
 @dataclass
+class LeverageTierResult:
+    leverage: int
+    label: str                  # SAFE, MOD, HIGH, SCALP, DEGEN
+    liq_price: float
+    liq_distance_pct: float     # % distance from entry to liquidation
+    sl_before_liq: bool         # True if SL triggers safely before liquidation
+    buffer_from_sl_pct: float   # Positive = safe margin beyond SL; negative = REKT before SL
+    margin_required_usdt: float
+    notional_usdt: float
+    roe_tp_pct: float
+    roe_sl_pct: float
+    funding_cost_to_tp_pct: float
+    status: str                 # SAFE, TIGHT, REKT_BEFORE_SL
+
+
+@dataclass
 class FuturesMetrics:
-    """Complete futures analysis metrics for a signal"""
+    """Complete futures analysis metrics for a signal across conservative and high-leverage tiers."""
 
     suggested_leverage: int
-    max_safe_leverage: int
+    aggressive_leverage: int             # Highest safe high-lev tier (SL triggers before liq)
+    max_safe_leverage: int               # Mathematical max leverage before liq hits SL
 
     liq_price_long: float
     liq_price_short: float
@@ -41,14 +58,18 @@ class FuturesMetrics:
     margin_used_usdt: float
     available_margin_usdt: float
 
+    sl_distance_pct: float = 0.0
+    tp_distance_pct: float = 0.0
+    tiers: List[LeverageTierResult] = field(default_factory=list)
+
 
 class FuturesCalculator:
-    """Calculate futures risk, margin, liquidation, and live funding/OI metrics."""
+    """Calculate futures risk, margin, liquidation safety, and multi-tier 5x-100x matrix."""
 
     MAINTENANCE_MARGIN_RATES = {
         "default": 0.005,
         "BTCUSDT": 0.004,
-        "ETHUSDT": 0.005,
+        "ETHUSDT": 0.004,
         "SOLUSDT": 0.005,
     }
 
@@ -58,19 +79,27 @@ class FuturesCalculator:
         "default": 0.0002,
     }
 
+    DEFAULT_TIERS = [
+        (5, "SAFE"),
+        (10, "MOD"),
+        (20, "HIGH"),
+        (50, "SCALP"),
+        (100, "DEGEN"),
+    ]
+
     def __init__(self, config: dict = None):
         self.config = config or {}
         futures_cfg = self.config.get("futures", {})
         execution_cfg = self.config.get("execution", {})
         risk_cfg = self.config.get("risk", {})
 
-        # Read from futures: section first, fallback to legacy execution:/risk:
         self.default_leverage = int(
             futures_cfg.get("default_leverage", execution_cfg.get("leverage", 1))
         )
         self.max_leverage = int(
-            futures_cfg.get("max_leverage", risk_cfg.get("max_leverage", 5))
+            futures_cfg.get("max_leverage", risk_cfg.get("max_leverage", 25))
         )
+        self.sniper_max_leverage = int(futures_cfg.get("sniper_max_leverage", 50))
         self.liq_buffer = float(
             futures_cfg.get("liq_buffer_pct", risk_cfg.get("liq_buffer_pct", 0.10))
         )
@@ -78,6 +107,9 @@ class FuturesCalculator:
             futures_cfg.get("margin_mode", execution_cfg.get("margin_mode", "isolated"))
         )
         self.funding_overrides = futures_cfg.get("funding_rates", {})
+        raw_tiers = futures_cfg.get("leverage_tiers", [5, 10, 20, 50, 100])
+        label_map = {3: "LOW", 5: "SAFE", 10: "MOD", 15: "MOD+", 20: "HIGH", 25: "HIGH", 50: "SCALP", 75: "DEGEN", 100: "DEGEN"}
+        self.tiers_spec = [(int(t), label_map.get(int(t), f"{int(t)}x")) for t in raw_tiers]
 
     def calculate(
         self,
@@ -91,43 +123,39 @@ class FuturesCalculator:
         current_funding_rate: Optional[float] = None,
         open_interest_usd: float = 0.0,
         funding_source: str = "estimated",
+        sniper_mode: bool = False,
     ) -> FuturesMetrics:
-        # 1. Basic distances (always positive fractions)
         sl_distance = max(abs(entry_price - stop_loss) / max(entry_price, 1e-12), 1e-4)
         tp_distance = max(abs(take_profit - entry_price) / max(entry_price, 1e-12), 1e-4)
 
-        # 2. Leverage calculations
-        max_safe_leverage = self._calc_max_safe_leverage(sl_distance)
-        suggested_leverage = min(
-            max(1, int(max_safe_leverage * 0.5)),
-            self.max_leverage,
-        )
+        mmr = self._get_maintenance_margin(symbol)
+        lev_cap = self.sniper_max_leverage if sniper_mode else self.max_leverage
+
+        # Exact max safe leverage where liquidation still sits beyond SL + safety buffer
+        # Isolated long liq distance ≈ (1/L - mmr); require (1/L - mmr) >= sl_distance * (1 + liq_buffer)
+        max_safe_leverage = self._calc_max_safe_leverage(sl_distance, mmr)
+
+        # Conservative suggested leverage (~55% of max safe, capped by lev_cap)
+        suggested_leverage = min(max(1, int(max_safe_leverage * 0.55)), lev_cap)
+        # Aggressive safe leverage (up to 85% of max safe, still strictly SL before Liq)
+        aggressive_leverage = min(max(suggested_leverage, int(max_safe_leverage * 0.85)), lev_cap)
         leverage = max(suggested_leverage, self.default_leverage, 1)
-        leverage = min(leverage, self.max_leverage)
+        leverage = min(leverage, lev_cap)
 
-        # 3. Liquidation prices
-        liq_price_long, liq_price_short = self._calc_liquidation_prices(
-            entry_price, leverage, symbol
-        )
+        liq_price_long, liq_price_short = self._calc_liquidation_prices(entry_price, leverage, mmr)
 
-        # 4. Position sizing & margin (fixed formula: no bogus * entry_price)
         initial_margin_pct = 1.0 / leverage
-        maintenance_margin_pct = self._get_maintenance_margin(symbol)
-        position_notional = portfolio_value * position_size_pct * leverage
-        margin_used = position_notional * initial_margin_pct
+        margin_used = portfolio_value * position_size_pct
+        position_notional = margin_used * leverage
         available_margin = max(0.0, portfolio_value - margin_used)
 
-        # 5. Returns (TP is always positive gain, SL is always negative loss for both long & short)
         spot_return_tp = tp_distance
         spot_return_sl = -sl_distance
-
         futures_return_tp = spot_return_tp * leverage
         futures_return_sl = spot_return_sl * leverage
-
         roe_at_tp = futures_return_tp * 100.0
         roe_at_sl = futures_return_sl * 100.0
 
-        # 6. Funding costs (positive funding: longs pay, shorts earn; negative: shorts pay, longs earn)
         if current_funding_rate is not None:
             funding_rate = float(current_funding_rate)
             src = funding_source
@@ -138,34 +166,62 @@ class FuturesCalculator:
         avg_hold_hours = self._estimate_hold_time(sl_distance, tp_distance)
         funding_periods = avg_hold_hours / 8.0
         direction_sign = 1.0 if direction == "long" else -1.0
-        # Positive cost_to_tp means trader pays funding; negative means trader earns funding
         funding_cost_to_tp = funding_rate * direction_sign * funding_periods * leverage * 100.0
 
-        # 7. Liquidation buffer from Stop Loss
-        if direction == "long":
-            liq_buffer = (
-                (stop_loss - liq_price_long) / stop_loss
-                if stop_loss > 0 and liq_price_long < stop_loss
-                else 0.0
-            )
-        else:
-            liq_buffer = (
-                (liq_price_short - stop_loss) / stop_loss
-                if stop_loss > 0 and liq_price_short > stop_loss
-                else 0.0
-            )
+        liq_buffer = self._calc_buffer_from_sl(
+            direction, stop_loss, liq_price_long if direction == "long" else liq_price_short
+        )
 
-        # 8. Risk scoring
         liq_risk = self._calc_liquidation_risk(liq_buffer, leverage, funding_rate, direction)
+
+        # Build Multi-Tier Leverage Matrix (5x / 10x / 20x / 50x / 100x)
+        tiers: List[LeverageTierResult] = []
+        for tier_lev, tier_label in self.tiers_spec:
+            t_liq_long, t_liq_short = self._calc_liquidation_prices(entry_price, tier_lev, mmr)
+            t_liq = t_liq_long if direction == "long" else t_liq_short
+            t_liq_dist = abs(entry_price - t_liq) / max(entry_price, 1e-12)
+            t_buf = self._calc_buffer_from_sl(direction, stop_loss, t_liq)
+            sl_before_liq = t_buf > 0.0
+
+            if not sl_before_liq:
+                status = "REKT_BEFORE_SL"
+            elif t_buf < 0.01:
+                status = "TIGHT"
+            else:
+                status = "SAFE"
+
+            t_margin = portfolio_value * position_size_pct
+            t_notional = t_margin * tier_lev
+            t_roe_tp = tp_distance * tier_lev * 100.0
+            t_roe_sl = max(-100.0, -sl_distance * tier_lev * 100.0) if sl_before_liq else -100.0
+            t_fund = funding_rate * direction_sign * funding_periods * tier_lev * 100.0
+
+            tiers.append(
+                LeverageTierResult(
+                    leverage=tier_lev,
+                    label=tier_label,
+                    liq_price=round_price(t_liq),
+                    liq_distance_pct=round(t_liq_dist * 100.0, 2),
+                    sl_before_liq=sl_before_liq,
+                    buffer_from_sl_pct=round(t_buf * 100.0, 2),
+                    margin_required_usdt=round(t_margin, 2),
+                    notional_usdt=round(t_notional, 2),
+                    roe_tp_pct=round(t_roe_tp, 1),
+                    roe_sl_pct=round(t_roe_sl, 1),
+                    funding_cost_to_tp_pct=round(t_fund, 3),
+                    status=status,
+                )
+            )
 
         return FuturesMetrics(
             suggested_leverage=leverage,
+            aggressive_leverage=aggressive_leverage,
             max_safe_leverage=max_safe_leverage,
             liq_price_long=liq_price_long,
             liq_price_short=liq_price_short,
             liq_buffer_pct=liq_buffer * 100.0,
             initial_margin_pct=initial_margin_pct * 100.0,
-            maintenance_margin_pct=maintenance_margin_pct * 100.0,
+            maintenance_margin_pct=mmr * 100.0,
             margin_required_usdt=margin_used,
             spot_return_at_tp=spot_return_tp * 100.0,
             spot_return_at_sl=spot_return_sl * 100.0,
@@ -183,17 +239,30 @@ class FuturesCalculator:
             position_size_usdt=position_notional,
             margin_used_usdt=margin_used,
             available_margin_usdt=available_margin,
+            sl_distance_pct=sl_distance * 100.0,
+            tp_distance_pct=tp_distance * 100.0,
+            tiers=tiers,
         )
 
-    def _calc_max_safe_leverage(self, sl_distance: float) -> int:
-        max_lev = (1.0 / max(sl_distance, 1e-4)) * (1.0 - self.liq_buffer)
+    def _calc_max_safe_leverage(self, sl_distance: float, mmr: float) -> int:
+        # Require (1 / L) - mmr >= sl_distance * (1 + liq_buffer)
+        required_imr = sl_distance * (1.0 + self.liq_buffer) + mmr
+        max_lev = 1.0 / max(required_imr, 1e-4)
         return max(1, min(100, int(max_lev)))
 
-    def _calc_liquidation_prices(self, entry: float, leverage: int, symbol: str) -> tuple:
-        mmr = self._get_maintenance_margin(symbol)
+    @staticmethod
+    def _calc_liquidation_prices(entry: float, leverage: int, mmr: float) -> tuple:
         liq_long = max(0.0, entry * (1.0 - 1.0 / leverage + mmr))
         liq_short = entry * (1.0 + 1.0 / leverage - mmr)
         return liq_long, liq_short
+
+    @staticmethod
+    def _calc_buffer_from_sl(direction: str, stop_loss: float, liq_price: float) -> float:
+        if stop_loss <= 0:
+            return 0.0
+        if direction == "long":
+            return (stop_loss - liq_price) / stop_loss
+        return (liq_price - stop_loss) / stop_loss
 
     def _get_maintenance_margin(self, symbol: str) -> float:
         return self.MAINTENANCE_MARGIN_RATES.get(symbol, self.MAINTENANCE_MARGIN_RATES["default"])
@@ -207,27 +276,30 @@ class FuturesCalculator:
 
     def _estimate_hold_time(self, sl_dist: float, tp_dist: float) -> float:
         avg_dist = (sl_dist + tp_dist) / 2.0
-        return max(4.0, min(72.0, avg_dist * 400.0))
+        return max(2.0, min(72.0, avg_dist * 400.0))
 
     def _calc_liquidation_risk(
         self, liq_buffer: float, leverage: int, funding_rate: float, direction: str
     ) -> float:
         risk = 0.0
-        if leverage >= 20:
-            risk += 0.4
+        if leverage >= 50:
+            risk += 0.45
+        elif leverage >= 20:
+            risk += 0.35
         elif leverage >= 10:
-            risk += 0.25
+            risk += 0.22
         elif leverage >= 5:
             risk += 0.1
 
-        if liq_buffer < 0.02:
-            risk += 0.35
-        elif liq_buffer < 0.05:
-            risk += 0.2
-        elif liq_buffer < 0.10:
-            risk += 0.1
+        if liq_buffer <= 0:
+            risk += 0.5
+        elif liq_buffer < 0.015:
+            risk += 0.3
+        elif liq_buffer < 0.04:
+            risk += 0.18
+        elif liq_buffer < 0.08:
+            risk += 0.08
 
-        # High adverse funding adds carry risk
         adverse_funding = funding_rate if direction == "long" else -funding_rate
         if adverse_funding > 0.0005:
             risk += 0.15
@@ -240,13 +312,15 @@ class FuturesCalculator:
 def add_futures_to_signal(
     signal_dict: dict,
     config: dict,
-    portfolio_value: float = 100.0,
+    portfolio_value: float = 1000.0,
     live_funding_rate: Optional[float] = None,
     open_interest_usd: float = 0.0,
     funding_source: str = "estimated",
 ) -> dict:
-    """Attach futures risk, margin, liquidation, and live funding/OI metrics to a signal dict."""
+    """Attach futures risk, margin, liquidation, live funding/OI, and 5x-100x tier matrix."""
     calc = FuturesCalculator(config)
+    meta = signal_dict.get("metadata", {})
+    sniper_mode = bool(meta.get("sniper_mode", False))
 
     metrics = calc.calculate(
         entry_price=signal_dict["entry_price"],
@@ -255,10 +329,11 @@ def add_futures_to_signal(
         direction=signal_dict["direction"],
         symbol=signal_dict["symbol"],
         portfolio_value=portfolio_value,
-        position_size_pct=signal_dict.get("metadata", {}).get("position_size_pct", 0.02),
+        position_size_pct=meta.get("position_size_pct", 0.02),
         current_funding_rate=live_funding_rate,
         open_interest_usd=open_interest_usd,
         funding_source=funding_source,
+        sniper_mode=sniper_mode,
     )
 
     if "metadata" not in signal_dict:
@@ -267,6 +342,7 @@ def add_futures_to_signal(
     signal_dict["metadata"]["futures"] = {
         "leverage": {
             "suggested": int(metrics.suggested_leverage),
+            "aggressive": int(metrics.aggressive_leverage),
             "max_safe": int(metrics.max_safe_leverage),
             "current": int(metrics.suggested_leverage),
         },
@@ -296,6 +372,25 @@ def add_futures_to_signal(
             "source": metrics.funding_source,
         },
         "open_interest_usd": round(metrics.open_interest_usd, 2),
+        "sl_distance_pct": round(metrics.sl_distance_pct, 2),
+        "tp_distance_pct": round(metrics.tp_distance_pct, 2),
+        "tiers": [
+            {
+                "leverage": t.leverage,
+                "label": t.label,
+                "liq_price": t.liq_price,
+                "liq_distance_pct": t.liq_distance_pct,
+                "sl_before_liq": t.sl_before_liq,
+                "buffer_from_sl_pct": t.buffer_from_sl_pct,
+                "margin_usdt": t.margin_required_usdt,
+                "notional_usdt": t.notional_usdt,
+                "roe_tp_pct": t.roe_tp_pct,
+                "roe_sl_pct": t.roe_sl_pct,
+                "funding_cost_pct": t.funding_cost_to_tp_pct,
+                "status": t.status,
+            }
+            for t in metrics.tiers
+        ],
         "risk": {
             "max_dd_estimate_pct": round(metrics.max_drawdown_estimate, 2),
             "liquidation_risk_score": round(metrics.liquidation_risk_score, 2),

@@ -1,6 +1,7 @@
-"""Dashboard Generator - Interactive Trading Terminal HTML + Safe JSON API for GitHub Pages"""
+"""Dashboard Generator - Interactive Trading Terminal + Live 1x-100x Leverage Simulator"""
 
 import html as html_lib
+from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -33,6 +34,7 @@ def generate_dashboard(
                 {
                     "strategy": bt["strategy"],
                     "symbol": bt["symbol"],
+                    "timeframe": bt.get("timeframe", "1h"),
                     "trades": overall.get("total_trades", 0),
                     "win_rate": overall.get("win_rate", 0.0),
                     "expectancy": overall.get("expectancy", 0.0),
@@ -41,18 +43,24 @@ def generate_dashboard(
                     "profit_factor": overall.get("profit_factor", 0.0),
                     "total_return": overall.get("total_return", 0.0),
                     "passes_filters": bt.get("passes_filters", False),
+                    "leverage_sim": bt.get("leverage_sim", {}),
                 }
             )
         )
 
-    # Aggregate strategy summary properly (fixes Avg Profit Factor bug)
+    # Aggregate strategy summary + high-leverage survival simulation per strategy
     strategy_summary: Dict[str, Dict] = {}
+    lev_accum = defaultdict(lambda: defaultdict(lambda: {
+        "count": 0, "trades": 0, "liqs": 0, "ret": 0.0, "dd": 0.0, "wr": 0.0, "survived": 0
+    }))
+
     for bt in backtests:
         key = bt["strategy"]
         overall = bt.get("overall", {})
         if key not in strategy_summary:
             strategy_summary[key] = {
                 "count": 0,
+                "timeframe": bt.get("timeframe", "1h"),
                 "total_trades": 0,
                 "avg_wr": 0.0,
                 "avg_exp": 0.0,
@@ -60,6 +68,7 @@ def generate_dashboard(
                 "avg_dd": 0.0,
                 "avg_pf": 0.0,
                 "passed": 0,
+                "leverage_sim": {},
             }
         s = strategy_summary[key]
         s["count"] += 1
@@ -72,7 +81,18 @@ def generate_dashboard(
         if bt.get("passes_filters", False):
             s["passed"] += 1
 
-    for s in strategy_summary.values():
+        for lev_label, sim in bt.get("leverage_sim", {}).items():
+            la = lev_accum[key][lev_label]
+            la["count"] += 1
+            la["trades"] += int(sim.get("total_trades", 0))
+            la["liqs"] += int(sim.get("liquidations", 0))
+            la["ret"] += float(sim.get("total_return_pct", 0.0))
+            la["dd"] += float(sim.get("max_drawdown_pct", 0.0))
+            la["wr"] += float(sim.get("win_rate", 0.0))
+            if sim.get("survived", False):
+                la["survived"] += 1
+
+    for key, s in strategy_summary.items():
         if s["count"] > 0:
             s["avg_wr"] = round(s["avg_wr"] / s["count"], 4)
             s["avg_exp"] = round(s["avg_exp"] / s["count"], 4)
@@ -80,9 +100,21 @@ def generate_dashboard(
             s["avg_dd"] = round(s["avg_dd"] / s["count"], 4)
             s["avg_pf"] = round(s["avg_pf"] / s["count"], 2)
 
+        lev_out = {}
+        for lev_label, la in lev_accum[key].items():
+            c = max(1, la["count"])
+            lev_out[lev_label] = {
+                "avg_wr": round(la["wr"] / c, 4),
+                "total_liqs": int(la["liqs"]),
+                "liq_rate": round(la["liqs"] / max(1, la["trades"]), 4),
+                "avg_ret_pct": round(la["ret"] / c, 2),
+                "avg_dd_pct": round(la["dd"] / c, 2),
+                "survival_rate": round(la["survived"] / c, 4),
+            }
+        s["leverage_sim"] = lev_out
+
     regime = sanitize_for_json(market_regime or {})
 
-    # Write JSON APIs (strictly JSON-safe, handles numpy.bool_, NaN, Timestamp, etc.)
     (output_path / "signals.json").write_text(
         safe_json_dumps(
             {
@@ -128,11 +160,10 @@ def generate_dashboard(
 
 
 def generate_html(payload: Dict) -> str:
-    """Build a self-contained interactive dark trading dashboard."""
+    """Build a self-contained interactive dark trading dashboard with live 1x-100x simulator."""
     title = html_lib.escape(str(payload.get("title", "Strategy Screener")))
     repo_url = html_lib.escape(str(payload.get("repo_url", "https://github.com")))
     update_min = int(payload.get("update_interval_min", 30))
-    # Prevent </script> injection inside embedded JSON payload
     embedded_json = safe_json_dumps(payload, indent=None).replace("</", "<\\/")
 
     return f"""<!DOCTYPE html>
@@ -159,6 +190,8 @@ def generate_html(payload: Dict) -> str:
       --amber-bg: rgba(245, 158, 11, 0.15);
       --purple: #a78bfa;
       --purple-bg: rgba(167, 139, 250, 0.16);
+      --pink: #f472b6;
+      --pink-bg: rgba(244, 114, 182, 0.16);
     }}
     * {{ box-sizing: border-box; margin: 0; padding: 0; }}
     body {{
@@ -170,9 +203,8 @@ def generate_html(payload: Dict) -> str:
     }}
     a {{ color: var(--accent); text-decoration: none; }}
     a:hover {{ text-decoration: underline; }}
-    .container {{ max-width: 1480px; margin: 0 auto; padding: 20px 24px 48px; }}
+    .container {{ max-width: 1540px; margin: 0 auto; padding: 20px 24px 48px; }}
 
-    /* Header */
     .topbar {{
       display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
       gap: 16px; padding-bottom: 18px; margin-bottom: 22px;
@@ -191,26 +223,47 @@ def generate_html(payload: Dict) -> str:
     .regime-pill.neutral {{ border-color: rgba(245,158,11,0.45); background: var(--amber-bg); color: #fcd34d; }}
     .updated-chip {{ color: var(--muted); font-size: 0.8rem; background: var(--surface); padding: 7px 12px; border-radius: 8px; border: 1px solid var(--border); }}
 
-    /* KPI Grid */
     .kpi-grid {{
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-      gap: 14px; margin-bottom: 24px;
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+      gap: 14px; margin-bottom: 22px;
     }}
     .kpi-card {{
       background: var(--surface); border: 1px solid var(--border);
-      border-radius: 12px; padding: 16px 18px;
+      border-radius: 12px; padding: 15px 17px;
     }}
-    .kpi-label {{ color: var(--muted); font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; }}
-    .kpi-value {{ font-size: 1.55rem; font-weight: 700; margin-top: 4px; }}
-    .kpi-sub {{ color: var(--muted); font-size: 0.78rem; margin-top: 3px; }}
+    .kpi-label {{ color: var(--muted); font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.05em; }}
+    .kpi-value {{ font-size: 1.5rem; font-weight: 700; margin-top: 4px; }}
+    .kpi-sub {{ color: var(--muted); font-size: 0.77rem; margin-top: 3px; }}
     .pos {{ color: var(--green); }}
     .neg {{ color: var(--red); }}
     .warn {{ color: var(--amber); }}
 
-    /* Panels & Charts */
+    /* Live Leverage Simulator Bar */
+    .sim-bar {{
+      display: flex; flex-wrap: wrap; align-items: center; gap: 14px;
+      padding: 14px 18px; margin-bottom: 20px; border-radius: 12px;
+      background: linear-gradient(135deg, rgba(56,189,248,0.10), rgba(167,139,250,0.08));
+      border: 1px solid rgba(56,189,248,0.35);
+    }}
+    .sim-title {{ font-weight: 700; font-size: 0.92rem; color: #7dd3fc; display: flex; align-items: center; gap: 8px; }}
+    .sim-presets {{ display: flex; gap: 6px; flex-wrap: wrap; }}
+    .preset-btn {{
+      background: var(--bg); color: var(--muted); border: 1px solid var(--border);
+      border-radius: 7px; padding: 5px 10px; font-size: 0.78rem; font-weight: 700; cursor: pointer;
+    }}
+    .preset-btn.active {{ background: var(--accent); color: #04111d; border-color: var(--accent); }}
+    .preset-btn.degen.active {{ background: var(--red); color: white; border-color: var(--red); }}
+    .sim-control {{ display: inline-flex; align-items: center; gap: 8px; font-size: 0.82rem; color: var(--text); }}
+    .sim-control input[type="number"] {{
+      width: 92px; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 7px; padding: 5px 8px; font-size: 0.84rem; font-family: ui-monospace, monospace;
+    }}
+    .sim-control input[type="range"] {{ width: 130px; accent-color: var(--accent); }}
+    .sim-note {{ font-size: 0.76rem; color: var(--muted); margin-left: auto; }}
+
     .charts-grid {{
       display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
-      gap: 16px; margin-bottom: 26px;
+      gap: 16px; margin-bottom: 24px;
     }}
     .panel {{
       background: var(--surface); border: 1px solid var(--border);
@@ -218,79 +271,96 @@ def generate_html(payload: Dict) -> str:
     }}
     .panel-header {{
       display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
-      gap: 12px; margin-bottom: 16px;
+      gap: 12px; margin-bottom: 14px;
     }}
-    .panel-title {{ font-size: 1.08rem; font-weight: 600; }}
+    .panel-title {{ font-size: 1.06rem; font-weight: 600; }}
     .chart-box {{ position: relative; height: 240px; width: 100%; }}
 
-    /* Filters Toolbar */
     .toolbar {{
-      display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
       margin-bottom: 14px; padding: 12px; border-radius: 10px;
       background: var(--surface-2); border: 1px solid var(--border);
     }}
     .toolbar input[type="text"], .toolbar select {{
       background: var(--bg); color: var(--text); border: 1px solid var(--border);
-      border-radius: 8px; padding: 7px 11px; font-size: 0.85rem; outline: none;
+      border-radius: 8px; padding: 7px 10px; font-size: 0.83rem; outline: none;
     }}
-    .toolbar input[type="text"] {{ min-width: 210px; flex: 1; }}
+    .toolbar input[type="text"] {{ min-width: 190px; flex: 1; }}
     .toolbar input[type="text"]:focus, .toolbar select:focus {{ border-color: var(--accent); }}
     .toggle-btn {{
       background: var(--bg); color: var(--muted); border: 1px solid var(--border);
-      border-radius: 8px; padding: 7px 11px; font-size: 0.82rem; font-weight: 600;
+      border-radius: 8px; padding: 7px 10px; font-size: 0.8rem; font-weight: 600;
       cursor: pointer; transition: 0.15s;
     }}
     .toggle-btn.active {{ background: rgba(56,189,248,0.16); color: var(--accent); border-color: var(--accent); }}
-    .slider-wrap {{ display: inline-flex; align-items: center; gap: 6px; font-size: 0.82rem; color: var(--muted); }}
-    .slider-wrap input {{ accent-color: var(--accent); }}
+    .toggle-btn.sniper.active {{ background: var(--pink-bg); color: var(--pink); border-color: var(--pink); }}
+    .toggle-btn.safe.active {{ background: var(--green-bg); color: var(--green); border-color: var(--green); }}
+    .slider-wrap {{ display: inline-flex; align-items: center; gap: 6px; font-size: 0.8rem; color: var(--muted); }}
+    .slider-wrap input {{ accent-color: var(--accent); width: 90px; }}
     .count-badge {{ font-size: 0.8rem; color: var(--muted); margin-left: auto; }}
 
-    /* Table */
     .table-wrap {{ width: 100%; overflow-x: auto; border-radius: 10px; border: 1px solid var(--border); }}
-    table {{ width: 100%; border-collapse: collapse; font-size: 0.84rem; }}
-    th, td {{ padding: 11px 12px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }}
+    table {{ width: 100%; border-collapse: collapse; font-size: 0.83rem; }}
+    th, td {{ padding: 10px 11px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }}
     th {{
-      background: var(--surface-2); color: var(--muted); font-size: 0.74rem;
-      text-transform: uppercase; letter-spacing: 0.04em; font-weight: 600;
-      user-select: none;
+      background: var(--surface-2); color: var(--muted); font-size: 0.72rem;
+      text-transform: uppercase; letter-spacing: 0.04em; font-weight: 600; user-select: none;
     }}
     th.sortable {{ cursor: pointer; }}
     th.sortable:hover {{ color: var(--text); }}
     tr:last-child td {{ border-bottom: none; }}
     tbody tr:hover {{ background: rgba(56, 189, 248, 0.05); }}
-    td.wrap {{ white-space: normal; min-width: 190px; max-width: 280px; color: var(--muted); font-size: 0.78rem; }}
+    tr.rekt-row {{ background: rgba(239, 68, 68, 0.06); }}
+    td.wrap {{ white-space: normal; min-width: 175px; max-width: 260px; color: var(--muted); font-size: 0.77rem; }}
 
-    /* Badges */
     .badge {{
       display: inline-flex; align-items: center; gap: 4px;
-      padding: 2px 8px; border-radius: 6px; font-size: 0.72rem; font-weight: 700;
+      padding: 2px 7px; border-radius: 6px; font-size: 0.7rem; font-weight: 700;
       letter-spacing: 0.02em; text-transform: uppercase;
     }}
     .b-long {{ background: var(--green-bg); color: var(--green); border: 1px solid rgba(34,197,94,0.35); }}
     .b-short {{ background: var(--red-bg); color: var(--red); border: 1px solid rgba(239,68,68,0.35); }}
     .b-strat {{ background: rgba(56,189,248,0.14); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.3); }}
+    .b-sniper {{ background: var(--pink-bg); color: var(--pink); border: 1px solid rgba(244,114,182,0.4); }}
     .b-conf {{ background: var(--purple-bg); color: var(--purple); border: 1px solid rgba(167,139,250,0.4); }}
     .b-mtf-ok {{ background: var(--green-bg); color: #86efac; }}
     .b-mtf-warn {{ background: var(--amber-bg); color: #fcd34d; }}
     .b-mtf-bad {{ background: var(--red-bg); color: #fca5a5; }}
-    .b-risk-low {{ background: var(--green-bg); color: var(--green); }}
-    .b-risk-med {{ background: var(--amber-bg); color: var(--amber); }}
-    .b-risk-high {{ background: var(--red-bg); color: var(--red); }}
+    .b-safe {{ background: var(--green-bg); color: var(--green); border: 1px solid rgba(34,197,94,0.35); }}
+    .b-tight {{ background: var(--amber-bg); color: var(--amber); border: 1px solid rgba(245,158,11,0.4); }}
+    .b-rekt {{ background: var(--red-bg); color: #fca5a5; border: 1px solid rgba(239,68,68,0.5); }}
 
     .sym-cell {{ display: flex; flex-direction: column; gap: 2px; }}
     .sym-top {{ display: flex; align-items: center; gap: 6px; font-weight: 700; }}
-    .sym-actions {{ display: flex; align-items: center; gap: 6px; font-size: 0.74rem; color: var(--muted); }}
+    .sym-actions {{ display: flex; align-items: center; gap: 5px; font-size: 0.72rem; color: var(--muted); }}
     .icon-btn {{
       background: transparent; border: 1px solid var(--border); color: var(--muted);
-      border-radius: 5px; padding: 1px 6px; font-size: 0.7rem; cursor: pointer;
+      border-radius: 5px; padding: 1px 6px; font-size: 0.69rem; cursor: pointer;
     }}
     .icon-btn:hover {{ color: var(--text); border-color: var(--accent); }}
+    .icon-btn.matrix {{ color: #7dd3fc; border-color: rgba(56,189,248,0.4); }}
 
-    .conf-wrap {{ display: flex; align-items: center; gap: 8px; }}
-    .conf-bar {{ width: 64px; height: 6px; background: var(--border); border-radius: 4px; overflow: hidden; }}
+    .conf-wrap {{ display: flex; align-items: center; gap: 7px; }}
+    .conf-bar {{ width: 58px; height: 6px; background: var(--border); border-radius: 4px; overflow: hidden; }}
     .conf-fill {{ height: 100%; border-radius: 4px; }}
-    .mono {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.81rem; }}
-    .empty {{ text-align: center; padding: 36px 16px; color: var(--muted); }}
+    .mono {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; }}
+    .empty {{ text-align: center; padding: 34px 16px; color: var(--muted); }}
+
+    /* Modal */
+    .modal-backdrop {{
+      position: fixed; inset: 0; background: rgba(4, 8, 16, 0.78);
+      display: none; align-items: center; justify-content: center; padding: 16px; z-index: 1000;
+    }}
+    .modal-backdrop.open {{ display: flex; }}
+    .modal-card {{
+      background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+      max-width: 860px; width: 100%; padding: 20px 22px; max-height: 90vh; overflow-y: auto;
+    }}
+    .modal-head {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }}
+    .modal-close {{
+      background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 5px 11px; cursor: pointer; font-weight: 600;
+    }}
 
     footer {{
       margin-top: 32px; padding-top: 18px; border-top: 1px solid var(--border);
@@ -309,8 +379,8 @@ def generate_html(payload: Dict) -> str:
   <div class="container">
     <header class="topbar">
       <div class="brand">
-        <h1>Strategy Screener <span class="badge b-strat">PRO</span></h1>
-        <div class="subtitle">Multi-Timeframe Crypto &amp; Prediction Market Screener • Walk-Forward Backtested</div>
+        <h1>Strategy Screener <span class="badge b-sniper">HIGH-LEV PRO</span></h1>
+        <div class="subtitle">Multi-Timeframe (15m Sniper + 1h Swing) • Live 1x–100x Liquidation Simulator • Walk-Forward Backtested</div>
       </div>
       <div class="topbar-right">
         <div id="regime-pill" class="regime-pill">Loading regime...</div>
@@ -319,6 +389,28 @@ def generate_html(payload: Dict) -> str:
     </header>
 
     <section class="kpi-grid" id="kpi-grid"></section>
+
+    <!-- Live Interactive Leverage & Capital Simulator -->
+    <section class="sim-bar">
+      <div class="sim-title">Live Leverage Simulator</div>
+      <div class="sim-presets" id="levPresets">
+        <button class="preset-btn active" data-lev="0" type="button">Auto Safe</button>
+        <button class="preset-btn" data-lev="5" type="button">5x Safe</button>
+        <button class="preset-btn" data-lev="10" type="button">10x Mod</button>
+        <button class="preset-btn" data-lev="20" type="button">20x High</button>
+        <button class="preset-btn" data-lev="50" type="button">50x Scalp</button>
+        <button class="preset-btn degen" data-lev="100" type="button">100x Degen</button>
+      </div>
+      <label class="sim-control">
+        Slider: <strong id="simLevLabel">Auto</strong>
+        <input type="range" id="simLevSlider" min="0" max="100" step="1" value="0" />
+      </label>
+      <label class="sim-control">
+        Margin / Trade ($):
+        <input type="number" id="simMarginInput" min="5" max="1000000" step="10" value="100" />
+      </label>
+      <div class="sim-note">Isolated margin • Otomatis cek <strong>SL vs Harga Likuidasi</strong> secara real-time</div>
+    </section>
 
     <section class="charts-grid">
       <div class="panel" style="margin-bottom:0">
@@ -333,24 +425,21 @@ def generate_html(payload: Dict) -> str:
 
     <section class="panel">
       <div class="panel-header">
-        <h2 class="panel-title">Current Crypto Signals</h2>
+        <h2 class="panel-title">Current Crypto Signals (15m High-Lev Sniper + 1h Strategies)</h2>
         <span class="count-badge" id="signals-count">0 signals</span>
       </div>
 
       <div class="toolbar">
-        <input type="text" id="searchInput" placeholder="Search symbol, strategy, or reason (e.g. BTC, squeeze)..." />
+        <input type="text" id="searchInput" placeholder="Search symbol, strategy, or reason (e.g. BTC, sniper, squeeze)..." />
         <select id="strategyFilter"><option value="all">All Strategies</option></select>
         <select id="directionFilter">
-          <option value="all">All Directions</option>
+          <option value="all">All Sides</option>
           <option value="long">Long Only</option>
           <option value="short">Short Only</option>
         </select>
-        <select id="riskFilter">
-          <option value="all">All Risk Levels</option>
-          <option value="LOW">Low Risk</option>
-          <option value="MEDIUM">Medium Risk</option>
-          <option value="HIGH">High Risk</option>
-        </select>
+        <button class="toggle-btn sniper" id="sniperToggle" type="button">15m Sniper Only</button>
+        <button class="toggle-btn safe" id="safeLevToggle" type="button">Safe at Selected Lev</button>
+        <button class="toggle-btn" id="posBtToggle" type="button">Positive Backtest</button>
         <button class="toggle-btn" id="confluenceToggle" type="button">Confluence 2x+</button>
         <button class="toggle-btn" id="mtfToggle" type="button">MTF Aligned</button>
         <label class="slider-wrap">
@@ -364,16 +453,16 @@ def generate_html(payload: Dict) -> str:
           <thead>
             <tr>
               <th class="sortable" data-sort="symbol">Symbol</th>
-              <th class="sortable" data-sort="strategy">Strategy</th>
+              <th class="sortable" data-sort="strategy">Strategy / TF</th>
               <th class="sortable" data-sort="direction">Side</th>
-              <th>MTF (4h / 1d)</th>
+              <th>MTF (4h/1d)</th>
               <th>Entry / SL / TP</th>
               <th class="sortable" data-sort="risk_reward">R:R</th>
               <th class="sortable" data-sort="confidence">Conf</th>
               <th class="sortable" data-sort="bt_wr">BT WR / Exp</th>
-              <th class="sortable" data-sort="leverage">Futures (Lev / Liq / ROE)</th>
+              <th class="sortable" data-sort="max_safe_lev">Sim Lev &amp; Liq Safety</th>
+              <th class="sortable" data-sort="sim_tp_usd">Sim PnL ($) &amp; ROE</th>
               <th class="sortable" data-sort="funding">Funding (8h) &amp; OI</th>
-              <th class="sortable" data-sort="risk">Risk</th>
               <th>Details</th>
             </tr>
           </thead>
@@ -407,7 +496,7 @@ def generate_html(payload: Dict) -> str:
 
     <section class="panel">
       <div class="panel-header">
-        <h2 class="panel-title">Walk-Forward Backtest Summary</h2>
+        <h2 class="panel-title">Walk-Forward Backtest Summary (1x Spot Baseline)</h2>
         <span class="count-badge" id="bt-count">0 strategies</span>
       </div>
       <div class="table-wrap">
@@ -415,14 +504,14 @@ def generate_html(payload: Dict) -> str:
           <thead>
             <tr>
               <th>Strategy</th>
-              <th>Symbols Tested</th>
+              <th>TF</th>
+              <th>Symbols</th>
               <th>Total Trades</th>
               <th>Avg Win Rate</th>
               <th>Avg Expectancy / Trade</th>
               <th>Avg Sharpe</th>
               <th>Avg Max DD</th>
               <th>Avg Profit Factor</th>
-              <th>Passed Filter</th>
             </tr>
           </thead>
           <tbody id="bt-tbody"></tbody>
@@ -430,9 +519,32 @@ def generate_html(payload: Dict) -> str:
       </div>
     </section>
 
+    <section class="panel">
+      <div class="panel-header">
+        <h2 class="panel-title">High-Leverage Backtest Survival Simulation (5x / 10x / 20x / 50x Isolated)</h2>
+        <span class="count-badge">Intra-candle MAE liquidation check • 5% equity margin/trade</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Strategy</th>
+              <th>TF</th>
+              <th>5x Ret / Liqs</th>
+              <th>10x Ret / Liqs</th>
+              <th>20x Ret / Liqs</th>
+              <th>50x Ret / Liqs</th>
+              <th>50x Survival</th>
+            </tr>
+          </thead>
+          <tbody id="lev-bt-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
     <footer>
       <div>
-        Strategy Screener • Data: Binance Market Data + Hyperliquid/OKX Live Perps + Polymarket • Auto-updates every {update_min}m via GitHub Actions
+        Strategy Screener • Data: Binance Market Data (1h + 15m) + Hyperliquid/OKX Live Perps + Polymarket • Auto-updates every {update_min}m
       </div>
       <div class="api-links">
         <a href="signals.json" target="_blank">signals.json</a>
@@ -441,6 +553,34 @@ def generate_html(payload: Dict) -> str:
         <a href="{repo_url}" target="_blank">GitHub Repo</a>
       </div>
     </footer>
+  </div>
+
+  <!-- Multi-Tier Leverage Matrix Modal -->
+  <div class="modal-backdrop" id="matrixModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="matrixTitle">Multi-Tier Leverage Matrix</h3>
+        <button class="modal-close" type="button" id="closeMatrixBtn">Close ✕</button>
+      </div>
+      <div id="matrixSub" style="color:var(--muted);font-size:.82rem;margin-bottom:14px"></div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Tier</th>
+              <th>Notional</th>
+              <th>Liq Price</th>
+              <th>Liq Dist</th>
+              <th>SL Buffer</th>
+              <th>TP Profit ($ / ROE)</th>
+              <th>SL Loss ($ / ROE)</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="matrixTbody"></tbody>
+        </table>
+      </div>
+    </div>
   </div>
 
   <script id="dashboard-data" type="application/json">{embedded_json}</script>
@@ -453,10 +593,14 @@ def generate_html(payload: Dict) -> str:
       search: "",
       strategy: "all",
       direction: "all",
-      risk: "all",
+      sniperOnly: false,
+      safeLevOnly: false,
+      positiveBtOnly: false,
       confluenceOnly: false,
       mtfOnly: false,
       minConf: 0.50,
+      simLev: 0,        // 0 = Auto Safe per signal; 1..100 = manual override
+      simMargin: 100,   // USD isolated margin per trade
       sortBy: "confidence",
       sortDir: "desc"
     }};
@@ -483,12 +627,80 @@ def generate_html(payload: Dict) -> str:
       }}[m]));
     }}
 
+    function computeLiveSim(s, overrideLev, marginUsd) {{
+      const entry = Number(s.entry_price || 0);
+      const sl = Number(s.stop_loss || 0);
+      const tp = Number(s.take_profit || 0);
+      const dir = s.direction === "short" ? "short" : "long";
+      const fut = s.metadata?.futures || {{}};
+      const mmr = Number(fut.margin?.maintenance_pct || 0.5) / 100.0;
+      const suggested = Number(fut.leverage?.suggested || 1);
+      const maxSafe = Number(fut.leverage?.max_safe || 1);
+      const lev = overrideLev > 0 ? overrideLev : suggested;
+
+      const slDist = entry > 0 ? Math.abs(entry - sl) / entry : 0.05;
+      const tpDist = entry > 0 ? Math.abs(tp - entry) / entry : 0.10;
+      const liqPrice = dir === "long"
+        ? Math.max(0, entry * (1 - 1 / lev + mmr))
+        : entry * (1 + 1 / lev - mmr);
+      const liqDistPct = entry > 0 ? (Math.abs(entry - liqPrice) / entry) * 100 : 0;
+      const bufPct = sl > 0
+        ? (dir === "long" ? ((sl - liqPrice) / sl) * 100 : ((liqPrice - sl) / sl) * 100)
+        : 0;
+
+      const slBeforeLiq = bufPct > 0;
+      const status = !slBeforeLiq ? "REKT_BEFORE_SL" : bufPct < 1.0 ? "TIGHT" : "SAFE";
+      const roeTpPct = tpDist * lev * 100;
+      const roeSlPct = slBeforeLiq ? Math.max(-100, -slDist * lev * 100) : -100;
+      const tpUsd = marginUsd * (roeTpPct / 100);
+      const slUsd = marginUsd * (roeSlPct / 100);
+      const notional = marginUsd * lev;
+
+      return {{
+        lev, maxSafe, liqPrice, liqDistPct, bufPct, slBeforeLiq, status,
+        roeTpPct, roeSlPct, tpUsd, slUsd, notional, slDistPct: slDist * 100
+      }};
+    }}
+
+    function openMatrixModal(idx) {{
+      const s = window.__renderedSignals[idx];
+      if (!s) return;
+      const tiers = [3, 5, 10, 20, 25, 50, 75, 100];
+      const labels = {{ 3: "LOW", 5: "SAFE", 10: "MOD", 20: "HIGH", 25: "HIGH+", 50: "SCALP", 75: "DEGEN", 100: "DEGEN" }};
+      const maxSafe = s.metadata?.futures?.leverage?.max_safe || 1;
+      document.getElementById("matrixTitle").textContent = `${{s.symbol}} (${{s.direction.toUpperCase()}}) — Multi-Tier Leverage Matrix`;
+      document.getElementById("matrixSub").innerHTML =
+        `Entry <strong>${{fmtPrice(s.entry_price)}}</strong> • SL <span class="neg">${{fmtPrice(s.stop_loss)}}</span> • TP <span class="pos">${{fmtPrice(s.take_profit)}}</span> • Margin/Trade: <strong>$${{state.simMargin}}</strong> • Max Safe Lev (SL before Liq): <strong class="pos">${{maxSafe}}x</strong>`;
+
+      document.getElementById("matrixTbody").innerHTML = tiers.map(t => {{
+        const sim = computeLiveSim(s, t, state.simMargin);
+        const stBadge = sim.status === "SAFE"
+          ? `<span class="badge b-safe">SAFE</span>`
+          : sim.status === "TIGHT"
+          ? `<span class="badge b-tight">TIGHT</span>`
+          : `<span class="badge b-rekt">LIQ &lt; SL ⚠</span>`;
+        return `
+          <tr class="${{sim.status === "REKT_BEFORE_SL" ? "rekt-row" : ""}}">
+            <td><strong>${{t}}x</strong> <span style="color:var(--muted);font-size:.72rem">${{labels[t]}}</span></td>
+            <td class="mono">$${{sim.notional.toLocaleString("en-US", {{ maximumFractionDigits: 0 }})}}</td>
+            <td class="mono">${{fmtPrice(sim.liqPrice)}}</td>
+            <td class="mono">${{sim.liqDistPct.toFixed(2)}}%</td>
+            <td class="mono ${{sim.bufPct > 1 ? "pos" : sim.bufPct > 0 ? "warn" : "neg"}}">${{sim.bufPct >= 0 ? "+" : ""}}${{sim.bufPct.toFixed(2)}}%</td>
+            <td class="mono pos">+$${{sim.tpUsd.toFixed(1)}} (+${{sim.roeTpPct.toFixed(0)}}%)</td>
+            <td class="mono neg">-$${{Math.abs(sim.slUsd).toFixed(1)}} (${{sim.roeSlPct.toFixed(0)}}%)</td>
+            <td>${{stBadge}}</td>
+          </tr>
+        `;
+      }}).join("");
+
+      document.getElementById("matrixModal").classList.add("open");
+    }}
+
     function copySetup(idx) {{
       const s = window.__renderedSignals[idx];
       if (!s) return;
-      const fut = (s.metadata && s.metadata.futures) || {{}};
-      const lev = (fut.leverage && fut.leverage.suggested) || 1;
-      const text = `${{s.direction.toUpperCase()}} ${{s.symbol}} (${{s.strategy}}) | Entry: ${{fmtPrice(s.entry_price)}} | SL: ${{fmtPrice(s.stop_loss)}} | TP: ${{fmtPrice(s.take_profit)}} | R:R ${{s.risk_reward}}:1 | Lev: ${{lev}}x`;
+      const sim = computeLiveSim(s, state.simLev, state.simMargin);
+      const text = `${{s.direction.toUpperCase()}} ${{s.symbol}} (${{s.strategy}} ${{s.metadata?.timeframe || "1h"}}) | Entry: ${{fmtPrice(s.entry_price)}} | SL: ${{fmtPrice(s.stop_loss)}} | TP: ${{fmtPrice(s.take_profit)}} | Lev: ${{sim.lev}}x (Liq: ${{fmtPrice(sim.liqPrice)}}, ${{sim.status}}) | R:R ${{s.risk_reward}}:1`;
       navigator.clipboard?.writeText(text);
     }}
 
@@ -508,8 +720,9 @@ def generate_html(payload: Dict) -> str:
     function renderKPIs() {{
       const longs = cryptoSignals.filter(s => s.direction === "long").length;
       const shorts = cryptoSignals.filter(s => s.direction === "short").length;
-      const confluent = cryptoSignals.filter(s => ((s.metadata?.confluence?.count) || 1) >= 2).length;
-      const mtfAligned = cryptoSignals.filter(s => String(s.metadata?.mtf?.alignment || "").startsWith("aligned")).length;
+      const snipers = cryptoSignals.filter(s => s.strategy === "high_lev_sniper").length;
+      const highLevSafe = cryptoSignals.filter(s => (s.metadata?.futures?.leverage?.max_safe || 0) >= 20).length;
+      const posBt = cryptoSignals.filter(s => s.metadata?.positive_backtest).length;
 
       const summaryVals = Object.values(DATA.strategy_summary || {{}});
       const avgWr = summaryVals.length ? summaryVals.reduce((a, b) => a + (b.avg_wr || 0), 0) / summaryVals.length : 0;
@@ -517,11 +730,11 @@ def generate_html(payload: Dict) -> str:
 
       const cards = [
         {{ label: "Active Crypto Signals", val: cryptoSignals.length, sub: `${{longs}} Long • ${{shorts}} Short`, cls: "" }},
-        {{ label: "High Confluence (2x+)", val: confluent, sub: `${{mtfAligned}} MTF aligned`, cls: confluent > 0 ? "pos" : "" }},
-        {{ label: "Symbols Scanned", val: DATA.discovered_count || 0, sub: `${{DATA.live_futures_count || 0}} live perp feeds`, cls: "" }},
-        {{ label: "Avg Backtest Win Rate", val: (avgWr * 100).toFixed(1) + "%", sub: `${{(DATA.backtests || []).length}} walk-forward runs`, cls: avgWr >= 0.45 ? "pos" : "warn" }},
-        {{ label: "Best Strategy Expectancy", val: (bestExp * 100).toFixed(2) + "%", sub: "Net return / trade", cls: bestExp > 0 ? "pos" : "neg" }},
-        {{ label: "Polymarket Arb", val: pmSignals.length, sub: "Binary mispricing alerts", cls: pmSignals.length > 0 ? "pos" : "" }}
+        {{ label: "15m High-Lev Snipers", val: snipers, sub: `${{highLevSafe}} signals safe ≥ 20x`, cls: highLevSafe > 0 ? "pos" : "" }},
+        {{ label: "Positive Backtest Signals", val: posBt, sub: `Historical expectancy > 0%`, cls: posBt > 0 ? "pos" : "warn" }},
+        {{ label: "Symbols & Live Perps", val: DATA.discovered_count || 0, sub: `${{DATA.live_futures_count || 0}} live funding/OI feeds`, cls: "" }},
+        {{ label: "Avg Backtest Win Rate", val: (avgWr * 100).toFixed(1) + "%", sub: `${{(DATA.backtests || []).length}} walk-forward runs`, cls: avgWr >= 0.42 ? "pos" : "warn" }},
+        {{ label: "Best Strategy Expectancy", val: (bestExp * 100).toFixed(2) + "%", sub: "Net return / trade (1x)", cls: bestExp > 0 ? "pos" : "neg" }}
       ];
 
       document.getElementById("kpi-grid").innerHTML = cards.map(c => `
@@ -554,12 +767,9 @@ def generate_html(payload: Dict) -> str:
         case "risk_reward": return Number(s.risk_reward || 0);
         case "confidence": return Number(s.confidence || 0);
         case "bt_wr": return Number(bt.win_rate || 0);
-        case "leverage": return Number(fut.leverage?.suggested || 1);
+        case "max_safe_lev": return Number(fut.leverage?.max_safe || 1);
+        case "sim_tp_usd": return computeLiveSim(s, state.simLev, state.simMargin).tpUsd;
         case "funding": return Number(fut.funding?.rate_8h_pct || 0);
-        case "risk": {{
-          const r = fut.risk?.risk_level || "LOW";
-          return r === "HIGH" ? 3 : r === "MEDIUM" ? 2 : 1;
-        }}
         default: return Number(s.confidence || 0);
       }}
     }}
@@ -569,13 +779,17 @@ def generate_html(payload: Dict) -> str:
       let rows = cryptoSignals.filter(s => {{
         if (state.strategy !== "all" && s.strategy !== state.strategy) return false;
         if (state.direction !== "all" && s.direction !== state.direction) return false;
-        const riskLevel = s.metadata?.futures?.risk?.risk_level || "LOW";
-        if (state.risk !== "all" && riskLevel !== state.risk) return false;
+        if (state.sniperOnly && s.strategy !== "high_lev_sniper") return false;
+        if (state.positiveBtOnly && !s.metadata?.positive_backtest) return false;
         if (state.confluenceOnly && ((s.metadata?.confluence?.count) || 1) < 2) return false;
         if (state.mtfOnly && !String(s.metadata?.mtf?.alignment || "").startsWith("aligned")) return false;
         if (Number(s.confidence || 0) < state.minConf) return false;
+        if (state.safeLevOnly) {{
+          const sim = computeLiveSim(s, state.simLev, state.simMargin);
+          if (!sim.slBeforeLiq) return false;
+        }}
         if (q) {{
-          const hay = (s.symbol + " " + s.strategy + " " + (s.metadata?.reasons || []).join(" ")).toLowerCase();
+          const hay = (s.symbol + " " + s.strategy + " " + (s.metadata?.timeframe || "") + " " + (s.metadata?.reasons || []).join(" ")).toLowerCase();
           if (!hay.includes(q)) return false;
         }}
         return true;
@@ -593,7 +807,7 @@ def generate_html(payload: Dict) -> str:
       const tbody = document.getElementById("signals-tbody");
 
       if (!rows.length) {{
-        tbody.innerHTML = `<tr><td colspan="12" class="empty">No signals match the current filters. Try lowering Min Confidence or resetting filters.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="12" class="empty">No signals match the current filters. Try lowering leverage/Min Confidence or turning off strict filters.</td></tr>`;
         return;
       }}
 
@@ -603,6 +817,10 @@ def generate_html(payload: Dict) -> str:
         const fut = meta.futures || {{}};
         const mtf = meta.mtf || {{}};
         const conf = meta.confluence || {{ count: 1, strategies: [] }};
+        const tf = meta.timeframe || "1h";
+        const isSniper = s.strategy === "high_lev_sniper";
+
+        const sim = computeLiveSim(s, state.simLev, state.simMargin);
 
         const chg24 = Number(meta.change_24h_pct || 0);
         const chgCls = chg24 >= 0 ? "pos" : "neg";
@@ -618,45 +836,47 @@ def generate_html(payload: Dict) -> str:
           : `<span style="color:var(--muted)">—</span>`;
 
         const confBadge = conf.count >= 2
-          ? `<div style="margin-top:4px"><span class="badge b-conf" title="Agreeing: ${{esc((conf.strategies || []).join(", "))}}">${{conf.count}}x Confluence</span></div>`
+          ? `<div style="margin-top:4px"><span class="badge b-conf" title="Agreeing: ${{esc((conf.strategies || []).join(", "))}}">${{conf.count}}x Conf</span></div>`
           : "";
 
-        const lev = fut.leverage?.suggested || 1;
-        const liqBuf = Number(fut.liquidation?.buffer_from_sl_pct || 0);
-        const roeTp = Number(fut.returns?.roe_tp_pct || 0);
-        const roeSl = Number(fut.returns?.roe_sl_pct || 0);
+        const levBadge = sim.status === "SAFE"
+          ? `<span class="badge b-safe">SAFE</span>`
+          : sim.status === "TIGHT"
+          ? `<span class="badge b-tight">TIGHT</span>`
+          : `<span class="badge b-rekt">LIQ &lt; SL ⚠</span>`;
+
         const fundRate = Number(fut.funding?.rate_8h_pct || 0);
         const fundSrc = String(fut.funding?.source || "est").startsWith("live:") ? "LIVE" : "EST";
         const oiUsd = Number(fut.open_interest_usd || 0);
-        const riskLevel = fut.risk?.risk_level || "LOW";
-        const riskCls = riskLevel === "HIGH" ? "b-risk-high" : riskLevel === "MEDIUM" ? "b-risk-med" : "b-risk-low";
 
-        const tvUrl = `https://www.tradingview.com/chart/?symbol=BINANCE:${{encodeURIComponent(s.symbol)}}`;
+        const tvUrl = `https://www.tradingview.com/chart/?symbol=BINANCE:${{encodeURIComponent(s.symbol)}}&interval=${{tf === "15m" ? "15" : "60"}}`;
         const reasons = (meta.reasons || []).slice(0, 3).join("; ") || "—";
 
         return `
-          <tr>
+          <tr class="${{sim.status === "REKT_BEFORE_SL" ? "rekt-row" : ""}}">
             <td>
               <div class="sym-cell">
                 <div class="sym-top">
                   <span>${{esc(s.symbol)}}</span>
-                  <span class="${{chgCls}}" style="font-size:.74rem">${{chg24 >= 0 ? "+" : ""}}${{chg24.toFixed(1)}}%</span>
+                  <span class="${{chgCls}}" style="font-size:.73rem">${{chg24 >= 0 ? "+" : ""}}${{chg24.toFixed(1)}}%</span>
                 </div>
                 <div class="sym-actions">
-                  <a href="${{tvUrl}}" target="_blank" rel="noopener">TV Chart ↗</a>
+                  <a href="${{tvUrl}}" target="_blank" rel="noopener">TV ↗</a>
+                  <button class="icon-btn matrix" type="button" onclick="openMatrixModal(${{idx}})">Lev Matrix</button>
                   <button class="icon-btn" type="button" onclick="copySetup(${{idx}})">Copy</button>
                 </div>
               </div>
             </td>
             <td>
-              <span class="badge b-strat">${{esc(s.strategy.replace(/_/g, " "))}}</span>
+              <span class="badge ${{isSniper ? "b-sniper" : "b-strat"}}">${{esc(s.strategy.replace(/_/g, " "))}}</span>
+              <span style="font-size:.7rem;color:var(--muted);margin-left:3px">${{esc(tf)}}</span>
               ${{confBadge}}
             </td>
             <td><span class="badge ${{dirCls}}">${{esc(s.direction)}}</span></td>
             <td>${{mtfBadge}}</td>
             <td class="mono">
-              <div>E: <strong>${{fmtPrice(s.entry_price)}}</strong></div>
-              <div style="font-size:.74rem"><span class="neg">SL: ${{fmtPrice(s.stop_loss)}}</span> • <span class="pos">TP: ${{fmtPrice(s.take_profit)}}</span></div>
+              <div>E: <strong>${{fmtPrice(s.entry_price)}}</strong> <span style="color:var(--muted);font-size:.71rem">(SL ${{sim.slDistPct.toFixed(1)}}%)</span></div>
+              <div style="font-size:.73rem"><span class="neg">SL: ${{fmtPrice(s.stop_loss)}}</span> • <span class="pos">TP: ${{fmtPrice(s.take_profit)}}</span></div>
             </td>
             <td class="mono ${{s.risk_reward >= 2 ? "pos" : "warn"}}"><strong>${{Number(s.risk_reward || 0).toFixed(1)}}:1</strong></td>
             <td>
@@ -667,17 +887,20 @@ def generate_html(payload: Dict) -> str:
             </td>
             <td class="mono">
               <div>${{bt.total_trades ? (Number(bt.win_rate || 0) * 100).toFixed(1) + "%" : "—"}}</div>
-              <div style="font-size:.74rem" class="${{(bt.expectancy || 0) >= 0 ? "pos" : "neg"}}">${{bt.total_trades ? ((Number(bt.expectancy || 0) * 100).toFixed(2) + "% / " + bt.total_trades + "t") : "No BT"}}</div>
+              <div style="font-size:.73rem" class="${{(bt.expectancy || 0) > 0 ? "pos" : "neg"}}">${{bt.total_trades ? ((Number(bt.expectancy || 0) * 100).toFixed(2) + "% / " + bt.total_trades + "t") : "No BT"}}</div>
             </td>
             <td class="mono">
-              <div><strong>${{lev}}x</strong> <span style="color:var(--muted);font-size:.74rem">Buf ${{liqBuf.toFixed(1)}}%</span></div>
-              <div style="font-size:.74rem"><span class="pos">+${{roeTp.toFixed(0)}}%</span> / <span class="neg">${{roeSl.toFixed(0)}}%</span></div>
+              <div><strong>${{sim.lev}}x</strong> ${{levBadge}}</div>
+              <div style="font-size:.72rem;color:var(--muted)">Liq: ${{fmtPrice(sim.liqPrice)}} • MaxSafe <strong>${{sim.maxSafe}}x</strong></div>
             </td>
             <td class="mono">
-              <div>${{fundRate >= 0 ? "+" : ""}}${{fundRate.toFixed(4)}}% <span style="font-size:.66rem;color:${{fundSrc === "LIVE" ? "#22c55e" : "#8b9bb4"}}">${{fundSrc}}</span></div>
-              <div style="font-size:.74rem;color:var(--muted)">OI: ${{fmtUsd(oiUsd)}}</div>
+              <div class="pos">+$${{sim.tpUsd.toFixed(1)}} (+${{sim.roeTpPct.toFixed(0)}}%)</div>
+              <div class="neg" style="font-size:.73rem">-$${{Math.abs(sim.slUsd).toFixed(1)}} (${{sim.roeSlPct.toFixed(0)}}%)</div>
             </td>
-            <td><span class="badge ${{riskCls}}">${{esc(riskLevel)}}</span></td>
+            <td class="mono">
+              <div>${{fundRate >= 0 ? "+" : ""}}${{fundRate.toFixed(4)}}% <span style="font-size:.65rem;color:${{fundSrc === "LIVE" ? "#22c55e" : "#8b9bb4"}}">${{fundSrc}}</span></div>
+              <div style="font-size:.73rem;color:var(--muted)">OI: ${{fmtUsd(oiUsd)}}</div>
+            </td>
             <td class="wrap">${{esc(reasons)}}</td>
           </tr>
         `;
@@ -710,14 +933,19 @@ def generate_html(payload: Dict) -> str:
       const entries = Object.entries(DATA.strategy_summary || {{}})
         .sort((a, b) => (b[1].avg_exp || 0) - (a[1].avg_exp || 0));
       document.getElementById("bt-count").textContent = `${{entries.length}} strategies`;
+
       const tbody = document.getElementById("bt-tbody");
+      const levTbody = document.getElementById("lev-bt-tbody");
       if (!entries.length) {{
         tbody.innerHTML = `<tr><td colspan="9" class="empty">No walk-forward backtests available yet.</td></tr>`;
+        levTbody.innerHTML = `<tr><td colspan="7" class="empty">No leveraged backtest simulations available yet.</td></tr>`;
         return;
       }}
+
       tbody.innerHTML = entries.map(([name, st]) => `
         <tr>
-          <td><span class="badge b-strat">${{esc(name.replace(/_/g, " "))}}</span></td>
+          <td><span class="badge ${{name === "high_lev_sniper" ? "b-sniper" : "b-strat"}}">${{esc(name.replace(/_/g, " "))}}</span></td>
+          <td class="mono">${{esc(st.timeframe || "1h")}}</td>
           <td class="mono">${{st.count}}</td>
           <td class="mono">${{st.total_trades || 0}}</td>
           <td class="mono">${{(Number(st.avg_wr || 0) * 100).toFixed(1)}}%</td>
@@ -725,9 +953,36 @@ def generate_html(payload: Dict) -> str:
           <td class="mono">${{Number(st.avg_sharpe || 0).toFixed(2)}}</td>
           <td class="mono neg">${{(Number(st.avg_dd || 0) * 100).toFixed(1)}}%</td>
           <td class="mono">${{Number(st.avg_pf || 0).toFixed(2)}}</td>
-          <td class="mono">${{st.passed || 0}} / ${{st.count}}</td>
         </tr>
       `).join("");
+
+      function fmtLevCell(simObj) {{
+        if (!simObj) return `<span style="color:var(--muted)">—</span>`;
+        const ret = Number(simObj.avg_ret_pct || 0);
+        const liqs = Number(simObj.total_liqs || 0);
+        const liqPct = (Number(simObj.liq_rate || 0) * 100).toFixed(1);
+        return `
+          <div class="${{ret >= 0 ? "pos" : "neg"}}">${{ret >= 0 ? "+" : ""}}${{ret.toFixed(1)}}%</div>
+          <div style="font-size:.71rem;color:${{liqs > 0 ? "#fca5a5" : "#86efac"}}">${{liqs}} liqs (${{liqPct}}%)</div>
+        `;
+      }}
+
+      levTbody.innerHTML = entries.map(([name, st]) => {{
+        const ls = st.leverage_sim || {{}};
+        const surv50 = ls["50x"] ? (Number(ls["50x"].survival_rate || 0) * 100).toFixed(0) + "%" : "—";
+        const survCls = ls["50x"] && ls["50x"].survival_rate >= 0.7 ? "b-safe" : ls["50x"] && ls["50x"].survival_rate >= 0.4 ? "b-tight" : "b-rekt";
+        return `
+          <tr>
+            <td><span class="badge ${{name === "high_lev_sniper" ? "b-sniper" : "b-strat"}}">${{esc(name.replace(/_/g, " "))}}</span></td>
+            <td class="mono">${{esc(st.timeframe || "1h")}}</td>
+            <td class="mono">${{fmtLevCell(ls["5x"])}}</td>
+            <td class="mono">${{fmtLevCell(ls["10x"])}}</td>
+            <td class="mono">${{fmtLevCell(ls["20x"])}}</td>
+            <td class="mono">${{fmtLevCell(ls["50x"])}}</td>
+            <td><span class="badge ${{survCls}}">${{surv50}}</span></td>
+          </tr>
+        `;
+      }}).join("");
     }}
 
     function renderCharts() {{
@@ -794,11 +1049,44 @@ def generate_html(payload: Dict) -> str:
       }}
     }}
 
-    // Wire events
+    function setSimLeverage(lev) {{
+      state.simLev = Number(lev);
+      document.getElementById("simLevSlider").value = state.simLev;
+      document.getElementById("simLevLabel").textContent = state.simLev === 0 ? "Auto" : state.simLev + "x";
+      document.querySelectorAll("#levPresets .preset-btn").forEach(btn => {{
+        btn.classList.toggle("active", Number(btn.dataset.lev) === state.simLev);
+      }});
+      renderSignalsTable();
+    }}
+
+    document.querySelectorAll("#levPresets .preset-btn").forEach(btn => {{
+      btn.addEventListener("click", () => setSimLeverage(Number(btn.dataset.lev)));
+    }});
+    document.getElementById("simLevSlider").addEventListener("input", e => setSimLeverage(Number(e.target.value)));
+    document.getElementById("simMarginInput").addEventListener("input", e => {{
+      const v = Math.max(1, Number(e.target.value) || 100);
+      state.simMargin = v;
+      renderSignalsTable();
+    }});
+
     document.getElementById("searchInput").addEventListener("input", e => {{ state.search = e.target.value; renderSignalsTable(); }});
     document.getElementById("strategyFilter").addEventListener("change", e => {{ state.strategy = e.target.value; renderSignalsTable(); }});
     document.getElementById("directionFilter").addEventListener("change", e => {{ state.direction = e.target.value; renderSignalsTable(); }});
-    document.getElementById("riskFilter").addEventListener("change", e => {{ state.risk = e.target.value; renderSignalsTable(); }});
+    document.getElementById("sniperToggle").addEventListener("click", e => {{
+      state.sniperOnly = !state.sniperOnly;
+      e.currentTarget.classList.toggle("active", state.sniperOnly);
+      renderSignalsTable();
+    }});
+    document.getElementById("safeLevToggle").addEventListener("click", e => {{
+      state.safeLevOnly = !state.safeLevOnly;
+      e.currentTarget.classList.toggle("active", state.safeLevOnly);
+      renderSignalsTable();
+    }});
+    document.getElementById("posBtToggle").addEventListener("click", e => {{
+      state.positiveBtOnly = !state.positiveBtOnly;
+      e.currentTarget.classList.toggle("active", state.positiveBtOnly);
+      renderSignalsTable();
+    }});
     document.getElementById("confluenceToggle").addEventListener("click", e => {{
       state.confluenceOnly = !state.confluenceOnly;
       e.currentTarget.classList.toggle("active", state.confluenceOnly);
@@ -822,6 +1110,13 @@ def generate_html(payload: Dict) -> str:
         else {{ state.sortBy = key; state.sortDir = "desc"; }}
         renderSignalsTable();
       }});
+    }});
+
+    document.getElementById("closeMatrixBtn").addEventListener("click", () => {{
+      document.getElementById("matrixModal").classList.remove("open");
+    }});
+    document.getElementById("matrixModal").addEventListener("click", e => {{
+      if (e.target.id === "matrixModal") e.currentTarget.classList.remove("open");
     }});
 
     renderHeader();

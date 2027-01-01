@@ -1,6 +1,8 @@
-"""Backtest Metrics Calculation (Normalized % Returns)"""
+"""Backtest Metrics Calculation (Spot Normalized % Returns + High-Leverage Liquidation Simulator)"""
 
 import math
+from typing import Dict, List
+
 import numpy as np
 import pandas as pd
 
@@ -22,7 +24,6 @@ def calculate_metrics(trades: pd.DataFrame, initial_capital: float = 10000.0) ->
         }
 
     total_trades = len(trades)
-    # Use percentage return per trade so metrics are comparable across BTC ($90k) and BONK ($0.00002)
     ret_col = "return_dec" if "return_dec" in trades.columns else "pnl"
     wins = trades[trades[ret_col] > 0]
     losses = trades[trades[ret_col] < 0]
@@ -40,10 +41,8 @@ def calculate_metrics(trades: pd.DataFrame, initial_capital: float = 10000.0) ->
     else:
         profit_factor = 0.0
 
-    # Expectancy = expected decimal return per trade (e.g. 0.015 = +1.5% per trade)
     expectancy = (win_rate * avg_win) + ((1.0 - win_rate) * avg_loss)
 
-    # Equity curve with fixed 10% capital allocation per trade (or direct pnl)
     equity = float(initial_capital)
     equity_curve = [equity]
     if "pnl" in trades.columns:
@@ -83,6 +82,74 @@ def calculate_metrics(trades: pd.DataFrame, initial_capital: float = 10000.0) ->
         "total_return": round(float(total_return), 4),
         "equity_curve": [round(float(v), 2) for v in equity_curve[-100:]],
     }
+
+
+def simulate_leveraged_performance(
+    trades: List[Dict],
+    leverages: List[int] = None,
+    margin_alloc_pct: float = 0.05,
+    fee_pct: float = 0.0008,
+    mmr: float = 0.005,
+) -> Dict[str, Dict]:
+    """
+    Simulate isolated-margin leveraged performance across leverage tiers (e.g. 5x, 10x, 20x, 50x),
+    checking intra-trade max adverse excursion (MAE) against the exact liquidation threshold.
+    """
+    leverages = leverages or [5, 10, 20, 50]
+    results: Dict[str, Dict] = {}
+
+    if not trades:
+        return results
+
+    for lev in leverages:
+        liq_threshold = max(0.001, (1.0 / lev) - mmr)
+        equity = 10000.0
+        peak_equity = equity
+        max_dd = 0.0
+        wins = 0
+        liquidations = 0
+        roes: List[float] = []
+
+        for t in trades:
+            mae = float(t.get("mae_dec", 0.0))
+            gross_ret = float(t.get("gross_return_dec", t.get("return_dec", 0.0)))
+
+            if mae >= liq_threshold:
+                # Liquidated before SL/TP — entire isolated margin for this trade is lost (-100% ROE)
+                liquidations += 1
+                roe = -1.0
+            else:
+                roe = max(-1.0, (gross_ret - fee_pct) * lev)
+                if roe > 0:
+                    wins += 1
+
+            roes.append(roe)
+            margin = equity * margin_alloc_pct
+            equity = max(0.0, equity + margin * roe)
+            if equity > peak_equity:
+                peak_equity = equity
+            if peak_equity > 0:
+                dd = (equity - peak_equity) / peak_equity
+                if dd < max_dd:
+                    max_dd = dd
+
+        n = len(trades)
+        total_ret = (equity - 10000.0) / 10000.0
+        avg_roe = float(np.mean(roes)) if roes else 0.0
+
+        results[f"{lev}x"] = {
+            "leverage": int(lev),
+            "total_trades": int(n),
+            "win_rate": round(wins / n, 4) if n else 0.0,
+            "liquidations": int(liquidations),
+            "liq_rate": round(liquidations / n, 4) if n else 0.0,
+            "avg_roe_pct": round(avg_roe * 100.0, 2),
+            "total_return_pct": round(total_ret * 100.0, 2),
+            "max_drawdown_pct": round(max_dd * 100.0, 2),
+            "survived": bool(equity > 1000.0),
+        }
+
+    return results
 
 
 def calculate_trade_return(

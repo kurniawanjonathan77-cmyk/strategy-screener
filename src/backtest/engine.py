@@ -1,11 +1,16 @@
-"""Walk-Forward Backtest Engine (Fixed Long/Short Exits, Normalized PnL, Fast Precomputed Indicators)"""
+"""Walk-Forward Backtest Engine (1h & 15m Timeframes + Intra-Trade MAE High-Leverage Simulation)"""
 
 from typing import Dict, List, Optional, Tuple
 
 import pandas as pd
 from loguru import logger
 
-from src.backtest.metrics import calculate_metrics, calculate_trade_pnl, calculate_trade_return
+from src.backtest.metrics import (
+    calculate_metrics,
+    calculate_trade_pnl,
+    calculate_trade_return,
+    simulate_leveraged_performance,
+)
 from src.strategies.base import BaseStrategy, round_price
 
 
@@ -21,6 +26,7 @@ class WalkForwardBacktest:
         self.min_train_samples = self.wf_config["min_train_samples"]
         self.fee_pct = self.config.get("fee_round_trip_pct", 0.0008)
         self.notional_usd = self.config.get("trade_notional_usd", 1000.0)
+        self.sim_leverages = self.config.get("simulate_leverages", [5, 10, 20, 50])
 
         self.min_trades = self.metrics_config["min_trades"]
         self.max_dd = self.metrics_config["max_drawdown"]
@@ -29,18 +35,30 @@ class WalkForwardBacktest:
         self.min_pf = self.metrics_config["min_profit_factor"]
         self.min_expectancy = self.metrics_config["min_expectancy"]
 
-    def run(self, strategy: BaseStrategy, df: pd.DataFrame, symbol: str) -> Optional[Dict]:
-        """Run walk-forward backtest on hourly OHLCV data."""
-        bars_per_day = 24
-        train_window = self.train_window * bars_per_day
-        test_window = self.test_window * bars_per_day
-        step = self.step * bars_per_day
+    def run(
+        self,
+        strategy: BaseStrategy,
+        df: pd.DataFrame,
+        symbol: str,
+        timeframe: str = "1h",
+    ) -> Optional[Dict]:
+        """Run walk-forward backtest on 1h or 15m OHLCV data, including leveraged liquidation sim."""
+        if timeframe == "15m":
+            # 1000 bars of 15m ≈ 10.4 days -> use 2d train / 2d test / 2d step
+            bars_per_day = 96
+            train_window = 2 * bars_per_day
+            test_window = 2 * bars_per_day
+            step = 2 * bars_per_day
+        else:
+            bars_per_day = 24
+            train_window = self.train_window * bars_per_day
+            test_window = self.test_window * bars_per_day
+            step = self.step * bars_per_day
 
         if len(df) < train_window + test_window + 50:
-            logger.debug(f"{symbol}: Insufficient data ({len(df)} bars) for walk-forward")
+            logger.debug(f"{symbol} ({timeframe}): Insufficient data ({len(df)} bars) for walk-forward")
             return None
 
-        # Compute all causal indicators ONCE for the whole series (major speedup, zero lookahead)
         df_ind = strategy.calculate_indicators(df)
 
         all_trades: List[Dict] = []
@@ -75,11 +93,18 @@ class WalkForwardBacktest:
         trades_df = pd.DataFrame(all_trades)
         overall_metrics = calculate_metrics(trades_df)
         passes = self._passes_filters(overall_metrics)
+        leverage_sim = simulate_leveraged_performance(
+            all_trades,
+            leverages=self.sim_leverages,
+            fee_pct=self.fee_pct,
+        )
 
         return {
             "strategy": strategy.name,
             "symbol": symbol,
+            "timeframe": timeframe,
             "overall": overall_metrics,
+            "leverage_sim": leverage_sim,
             "windows": window_results,
             "trades": all_trades[-50:],
             "passes_filters": bool(passes),
@@ -93,23 +118,35 @@ class WalkForwardBacktest:
         end_idx: int,
         symbol: str,
     ) -> List[Dict]:
-        """Simulate trades over df_ind[start_idx:end_idx] without lookahead bias."""
+        """Simulate trades over df_ind[start_idx:end_idx] while tracking intra-trade MAE."""
         trades: List[Dict] = []
         direction: Optional[str] = None
         entry_price = 0.0
         entry_time = None
         stop_loss_pct = 0.05
         take_profit_pct = 0.10
+        max_adverse_dec = 0.0
 
         for idx in range(start_idx + 1, end_idx):
             current = df_ind.iloc[idx]
 
-            # Check exit conditions first
             if direction is not None:
+                # Update intra-candle Max Adverse Excursion before checking exit
+                adverse = self._bar_adverse_excursion(direction, entry_price, current)
+                if adverse > max_adverse_dec:
+                    max_adverse_dec = adverse
+
                 exit_price, exit_reason = self._check_exit(
                     direction, entry_price, current, stop_loss_pct, take_profit_pct
                 )
                 if exit_price is not None:
+                    # Cap MAE at SL distance if SL was triggered (assumes stop order fills at SL
+                    # unless liquidation occurred even earlier inside the same candle)
+                    gross_ret = (
+                        (exit_price - entry_price) / entry_price
+                        if direction == "long"
+                        else (entry_price - exit_price) / entry_price
+                    )
                     ret_dec = calculate_trade_return(
                         entry_price, exit_price, direction, fee_pct=self.fee_pct
                     )
@@ -120,6 +157,7 @@ class WalkForwardBacktest:
                         notional_usd=self.notional_usd,
                         fee_pct=self.fee_pct,
                     )
+                    effective_mae = min(max_adverse_dec, stop_loss_pct) if exit_reason == "stop_loss" else max_adverse_dec
                     trades.append(
                         {
                             "symbol": symbol,
@@ -130,15 +168,17 @@ class WalkForwardBacktest:
                             "entry_price": round_price(entry_price),
                             "exit_price": round_price(exit_price),
                             "pnl": round(pnl, 2),
+                            "gross_return_dec": round(gross_ret, 6),
                             "return_dec": round(ret_dec, 6),
                             "return_pct": round(ret_dec * 100, 2),
+                            "mae_dec": round(effective_mae, 6),
                             "exit_reason": exit_reason,
                         }
                     )
                     direction = None
+                    max_adverse_dec = 0.0
                     continue
 
-            # Generate new signal using precomputed causal indicators up to idx
             window_slice = df_ind.iloc[: idx + 1]
             signal = strategy.generate_signal(window_slice, symbol, precomputed=True)
 
@@ -148,11 +188,16 @@ class WalkForwardBacktest:
                 entry_time = signal.timestamp
                 stop_loss_pct = abs(signal.stop_loss - entry_price) / entry_price
                 take_profit_pct = abs(signal.take_profit - entry_price) / entry_price
+                max_adverse_dec = 0.0
 
-        # Close any open position at end of test window
         if direction is not None:
             last = df_ind.iloc[end_idx - 1]
             exit_price = float(last["close"])
+            gross_ret = (
+                (exit_price - entry_price) / entry_price
+                if direction == "long"
+                else (entry_price - exit_price) / entry_price
+            )
             ret_dec = calculate_trade_return(
                 entry_price, exit_price, direction, fee_pct=self.fee_pct
             )
@@ -173,13 +218,23 @@ class WalkForwardBacktest:
                     "entry_price": round_price(entry_price),
                     "exit_price": round_price(exit_price),
                     "pnl": round(pnl, 2),
+                    "gross_return_dec": round(gross_ret, 6),
                     "return_dec": round(ret_dec, 6),
                     "return_pct": round(ret_dec * 100, 2),
+                    "mae_dec": round(max_adverse_dec, 6),
                     "exit_reason": "end_of_window",
                 }
             )
 
         return trades
+
+    @staticmethod
+    def _bar_adverse_excursion(direction: str, entry: float, current: pd.Series) -> float:
+        if entry <= 0:
+            return 0.0
+        if direction == "long":
+            return max(0.0, (entry - float(current["low"])) / entry)
+        return max(0.0, (float(current["high"]) - entry) / entry)
 
     def _check_exit(
         self,
@@ -189,22 +244,19 @@ class WalkForwardBacktest:
         sl_pct: float,
         tp_pct: float,
     ) -> Tuple[Optional[float], str]:
-        """Check stop loss / take profit for long or short positions (conservative: SL checked first)."""
         high = float(current["high"])
         low = float(current["low"])
 
         if direction == "long":
             stop_price = entry * (1.0 - sl_pct)
             target_price = entry * (1.0 + tp_pct)
-
             if low <= stop_price:
                 return stop_price, "stop_loss"
             if high >= target_price:
                 return target_price, "take_profit"
-        else:  # short
+        else:
             stop_price = entry * (1.0 + sl_pct)
             target_price = entry * (1.0 - tp_pct)
-
             if high >= stop_price:
                 return stop_price, "stop_loss"
             if low <= target_price:
@@ -213,7 +265,6 @@ class WalkForwardBacktest:
         return None, ""
 
     def _passes_filters(self, metrics: dict) -> bool:
-        """Check if strategy passes minimum walk-forward criteria."""
         checks = [
             metrics["total_trades"] >= self.min_trades,
             metrics["max_drawdown"] >= -self.max_dd,
@@ -226,8 +277,12 @@ class WalkForwardBacktest:
 
 
 def run_symbol_backtest(
-    strategy: BaseStrategy, df: pd.DataFrame, symbol: str, config: dict
+    strategy: BaseStrategy,
+    df: pd.DataFrame,
+    symbol: str,
+    config: dict,
+    timeframe: str = "1h",
 ) -> Optional[Dict]:
     """Convenience function"""
     backtest = WalkForwardBacktest(config)
-    return backtest.run(strategy, df, symbol)
+    return backtest.run(strategy, df, symbol, timeframe=timeframe)

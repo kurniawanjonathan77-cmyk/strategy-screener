@@ -11,11 +11,17 @@ import pandas as pd
 
 from src.alerts.notifier import AlertNotifier
 from src.backtest.engine import WalkForwardBacktest
-from src.backtest.metrics import calculate_metrics, calculate_trade_pnl, calculate_trade_return
+from src.backtest.metrics import (
+    calculate_metrics,
+    calculate_trade_pnl,
+    calculate_trade_return,
+    simulate_leveraged_performance,
+)
 from src.dashboard.generate import generate_dashboard
 from src.data.cache import safe_json_dumps, sanitize_for_json
 from src.strategies import (
     BreakoutStrategy,
+    HighLevSniperStrategy,
     MeanReversionScalpStrategy,
     MeanReversionStrategy,
     MomentumStrategy,
@@ -54,6 +60,7 @@ def make_test_config() -> dict:
             "trend_following": {"enabled": True, "weight": 1.0, "min_score": 0.5, "params": {}},
             "volume_breakout": {"enabled": True, "weight": 0.9, "min_score": 0.5, "params": {}},
             "mean_reversion_scalp": {"enabled": True, "weight": 0.6, "min_score": 0.5, "params": {}},
+            "high_lev_sniper": {"enabled": True, "weight": 1.1, "min_score": 0.5, "params": {}},
         },
         "backtest": {
             "fee_round_trip_pct": 0.0008,
@@ -251,6 +258,49 @@ class TestCoreFixes(unittest.TestCase):
         selected = notifier.select_alert_signals([s1, s2, s3])
         self.assertEqual(len(selected), 1)
         self.assertEqual(selected[0].symbol, "BTCUSDT")
+
+    def test_high_lev_sniper_and_tier_liquidation_safety(self):
+        cfg = make_test_config()
+        cfg["futures"]["max_leverage"] = 25
+        cfg["futures"]["sniper_max_leverage"] = 50
+        calc = FuturesCalculator(cfg)
+
+        # Tight 0.8% SL sniper setup -> 5x/10x/20x/50x should have SL before liq, 100x should REKT before SL
+        m = calc.calculate(
+            entry_price=100.0,
+            stop_loss=99.2,
+            take_profit=102.0,
+            direction="long",
+            symbol="BTCUSDT",
+            portfolio_value=1000.0,
+            sniper_mode=True,
+        )
+        self.assertGreaterEqual(m.max_safe_leverage, 50)
+        tier_map = {t.leverage: t for t in m.tiers}
+        self.assertTrue(tier_map[20].sl_before_liq)
+        self.assertTrue(tier_map[50].sl_before_liq)
+        self.assertFalse(tier_map[100].sl_before_liq)
+        self.assertEqual(tier_map[100].status, "REKT_BEFORE_SL")
+
+        # Leveraged backtest liquidation simulator checks MAE against (1/L - mmr)
+        trades = [
+            {"gross_return_dec": 0.02, "return_dec": 0.0192, "mae_dec": 0.005},   # safe at 50x
+            {"gross_return_dec": -0.03, "return_dec": -0.0308, "mae_dec": 0.03},  # liq at 50x (1.5%), safe at 10x (9.5%)
+        ]
+        sim = simulate_leveraged_performance(trades, leverages=[5, 10, 50])
+        self.assertEqual(sim["5x"]["liquidations"], 0)
+        self.assertEqual(sim["10x"]["liquidations"], 0)
+        self.assertEqual(sim["50x"]["liquidations"], 1)
+
+        # 15m HighLevSniperStrategy walk-forward runs cleanly
+        df_15m = make_synthetic_ohlcv(bars=700, base_price=50000.0, trend=0.0003)
+        df_15m.index = pd.date_range("2026-01-01", periods=700, freq="15min", tz="UTC")
+        sniper = HighLevSniperStrategy(cfg)
+        bt_engine = WalkForwardBacktest(cfg)
+        res = bt_engine.run(sniper, df_15m, "BTCUSDT", timeframe="15m")
+        if res is not None:
+            self.assertIn("50x", res["leverage_sim"])
+            json.loads(safe_json_dumps(res))
 
 
 if __name__ == "__main__":

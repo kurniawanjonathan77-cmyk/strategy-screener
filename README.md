@@ -6,7 +6,8 @@ Live Dashboard: **https://kurniawanjonathan77-cmyk.github.io/strategy-screener/*
 
 ## Key Features
 
-- **7 Built-in Crypto Strategies**:
+- **8 Built-in Crypto Strategies (1h Swing + 15m High-Leverage Sniper)**:
+  - `high_lev_sniper` (**15m** — EMA 9/21/50 + RSI-7 + VWAP + tight ATR SL `0.4%–1.5%` engineered for 10x–50x+ isolated futures)
   - `mean_reversion` (RSI + Bollinger Bands + Z-Score)
   - `momentum` (MACD + EMA Crossover + ROC)
   - `breakout` (Donchian Channels + Volume Surge + ATR Stop)
@@ -14,6 +15,7 @@ Live Dashboard: **https://kurniawanjonathan77-cmyk.github.io/strategy-screener/*
   - `trend_following` (EMA 200/50/20 + ADX + Pullback Entry)
   - `volume_breakout` (Volume Spike + Candle Expansion + VWAP)
   - `mean_reversion_scalp` (Fast RSI-7 + Wide BB-2.5σ + Squeeze Filter)
+- **Live 1x–100x Leverage Simulator & Multi-Tier Matrix**: Interactive slider (`Auto Safe`, `5x`, `10x`, `20x`, `50x`, `100x`) + editable margin input on the dashboard with real-time Liquidation Price, `SAFE` / `TIGHT` / `LIQ < SL` safety checks, and High-Leverage Backtest Survival Simulation (intra-candle MAE liquidation check across `5x / 10x / 20x / 50x`).
 - **Geo-Block Resilient Market Data**: Uses Binance's unrestricted `data-api.binance.vision` mirror with concurrent async batching and CoinGecko fallback (works reliably on GitHub Actions US runners without HTTP 451).
 - **Live Perpetual Futures Metrics**: Pulls real-time Funding Rates (8h normalized) and Open Interest (USD) from Hyperliquid & OKX public APIs — zero API keys required.
 - **Multi-Timeframe (MTF) Confirmation**: Derives `4h` and `1d` trend bias from `1h` candles and adjusts signal confidence for trend-aligned vs counter-trend setups.
