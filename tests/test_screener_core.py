@@ -302,6 +302,35 @@ class TestCoreFixes(unittest.TestCase):
             self.assertIn("50x", res["leverage_sim"])
             json.loads(safe_json_dumps(res))
 
+    def test_micro_capital_under_10_plan(self):
+        cfg = make_test_config()
+        cfg["futures"]["micro_budget_usd"] = 10.0
+        calc = FuturesCalculator(cfg)
+
+        # Altcoin ($5 min notional) with 3% SL -> easily enterable under $10 safely
+        alt_plan = calc.calculate_micro_plan(
+            symbol="DOGEUSDT",
+            sl_distance=0.03,
+            tp_distance=0.045,
+            max_safe_leverage=25,
+            suggested_leverage=10,
+        )
+        self.assertTrue(alt_plan["eligible_under_10"])
+        self.assertLessEqual(alt_plan["min_margin_usd"], 2.0)
+        self.assertGreater(alt_plan["net_tp_usd"], 0)
+
+        # BTC ($100 min notional) with wide 5% SL (max safe 16x -> min margin ~$6.3)
+        btc_wide = calc.calculate_micro_plan(
+            symbol="BTCUSDT",
+            sl_distance=0.08,
+            tp_distance=0.12,
+            max_safe_leverage=8,
+            suggested_leverage=4,
+        )
+        # 100 / 8 = $12.5 > $10 -> honestly flagged as NOT eligible under $10!
+        self.assertFalse(btc_wide["eligible_under_10"])
+        self.assertGreater(btc_wide["min_margin_usd"], 10.0)
+
 
 if __name__ == "__main__":
     unittest.main()

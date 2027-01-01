@@ -227,8 +227,10 @@ futures:
   leverage_tiers: [5, 10, 20, 50, 100]
   margin_mode: "isolated"          # isolated / cross
   liq_buffer_pct: 0.10             # 10% safety buffer from SL to liquidation price
+  fee_round_trip_pct: 0.0009       # ~0.09% taker fee open+close
+  micro_budget_usd: 10.0           # Micro-capital mode (<$10 entry planner)
   position_size_pct: 0.02          # 2% of portfolio per trade
-  portfolio_value_usdt: 1000       # Base portfolio for position sizing
+  portfolio_value_usdt: 10         # Default micro-capital portfolio ($10)
 
   # Fallback funding rate estimates (8h rate) when symbol is absent from live feeds
   funding_rates:

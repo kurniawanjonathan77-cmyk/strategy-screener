@@ -538,6 +538,21 @@ def generate_html(payload: Dict) -> str:
       font-family: var(--font-mono); font-size: 0.82rem; font-weight: 600;
     }}
 
+    .margin-presets {{ display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; }}
+    .micro-status {{
+      padding: 8px 11px; border-radius: 8px; font-size: 0.78rem;
+      background: var(--bg); border: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      color: var(--ink-secondary);
+    }}
+    .micro-status.blocked {{ border-color: rgba(245,158,11,0.45); background: var(--warn-soft); color: var(--warn); }}
+    .micro-apply-btn {{
+      border: 1px solid var(--border-strong); background: var(--surface);
+      color: var(--ink); border-radius: 6px; padding: 3px 8px; font-size: 0.72rem; font-weight: 600;
+      white-space: nowrap;
+    }}
+    .micro-apply-btn:hover {{ border-color: var(--accent); color: var(--accent); }}
+
     .sim-outcome {{
       display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-top: 4px;
     }}
@@ -691,6 +706,7 @@ def generate_html(payload: Dict) -> str:
             </div>
 
             <div class="filters-row">
+              <button class="chip" id="microChip" type="button">Micro &lt;$10</button>
               <button class="chip" id="sniperChip" type="button">15m Sniper</button>
               <button class="chip safe-chip" id="safeLevChip" type="button">Safe at selected lev</button>
               <button class="chip" id="posBtChip" type="button">Positive backtest</button>
@@ -843,6 +859,7 @@ def generate_html(payload: Dict) -> str:
       search: "",
       direction: "all",
       strategy: "all",
+      microOnly: false,
       sniperOnly: false,
       safeLevOnly: false,
       positiveBtOnly: false,
@@ -852,7 +869,7 @@ def generate_html(payload: Dict) -> str:
       sortDir: "desc",
       selectedKey: null,
       simLev: 0,       // 0 = Auto Safe per setup, 1..100 = user leverage
-      simMargin: 100   // USD isolated margin
+      simMargin: 5     // Default $5 isolated margin (micro-capital <$10 friendly)
     }};
 
     let renderedRows = [];
@@ -922,10 +939,17 @@ def generate_html(payload: Dict) -> str:
       const tpUsd = marginUsd * (roeTpPct / 100);
       const slUsd = marginUsd * (roeSlPct / 100);
       const notional = marginUsd * lev;
+      const minNotional = Number(fut.min_notional_usd || (s.symbol === "BTCUSDT" ? 100 : s.symbol === "ETHUSDT" ? 20 : (s.symbol === "SOLUSDT" || s.symbol === "BNBUSDT") ? 10 : 5));
+      const feeUsd = notional * 0.0009; // ~0.09% round-trip taker fee
+      const netTpUsd = tpUsd - feeUsd;
+      const netSlUsd = -Math.min(marginUsd, Math.abs(slUsd) + feeUsd);
+      const meetsMinOrder = notional >= minNotional;
 
       return {{
         lev, suggested, maxSafe, liqPrice, liqDistPct, bufPct, slBeforeLiq, status,
-        roeTpPct, roeSlPct, tpUsd, slUsd, notional, slDistPct: slDist * 100, tpDistPct: tpDist * 100
+        roeTpPct, roeSlPct, tpUsd, slUsd, netTpUsd, netSlUsd, feeUsd,
+        notional, minNotional, meetsMinOrder,
+        slDistPct: slDist * 100, tpDistPct: tpDist * 100
       }};
     }}
 
@@ -947,12 +971,13 @@ def generate_html(payload: Dict) -> str:
       const longs = cryptoSignals.filter(s => s.direction === "long").length;
       const shorts = cryptoSignals.filter(s => s.direction === "short").length;
       const posBt = cryptoSignals.filter(s => s.metadata?.positive_backtest).length;
+      const microReady = cryptoSignals.filter(s => s.metadata?.futures?.micro_plan?.eligible_under_10).length;
       const ts = DATA.timestamp ? new Date(DATA.timestamp) : new Date();
       const updatedStr = ts.toISOString().replace("T", " ").slice(0, 16) + " UTC";
 
       document.getElementById("statusMetrics").innerHTML = `
         <span class="status-item">Scanned <strong>${{DATA.discovered_count || 0}}</strong> pairs</span>
-        <span class="status-item">Live perps <strong>${{DATA.live_futures_count || 0}}</strong></span>
+        <span class="status-item">Entry &lt;$10 <strong>${{microReady}}</strong></span>
         <span class="status-item">Bias <strong class="pos">${{longs}}L</strong> / <strong class="neg">${{shorts}}S</strong></span>
         <span class="status-item">Positive backtest <strong>${{posBt}}</strong></span>
         <span class="status-item">Updated <strong class="mono">${{updatedStr}}</strong></span>
@@ -989,6 +1014,7 @@ def generate_html(payload: Dict) -> str:
       let rows = cryptoSignals.filter(s => {{
         if (state.direction !== "all" && s.direction !== state.direction) return false;
         if (state.strategy !== "all" && s.strategy !== state.strategy) return false;
+        if (state.microOnly && !s.metadata?.futures?.micro_plan?.eligible_under_10) return false;
         if (state.sniperOnly && s.strategy !== "high_lev_sniper") return false;
         if (state.positiveBtOnly && !s.metadata?.positive_backtest) return false;
         if (state.confluenceOnly && ((s.metadata?.confluence?.count) || 1) < 2) return false;
@@ -1037,13 +1063,17 @@ def generate_html(payload: Dict) -> str:
         const isSel = sigKey(s) === state.selectedKey;
         const mtfAligned = String(mtf.alignment || "").startsWith("aligned");
 
+        const mp = meta.futures?.micro_plan;
+        const microSub = mp
+          ? (mp.eligible_under_10 ? `Min $${{mp.min_margin_usd}}` : `Min $${{mp.min_margin_usd}}`)
+          : `Rec ${{sim.suggested}}x`;
         const levTag = state.simLev > 0
           ? (sim.status === "safe"
-              ? `<span class="tag tag-long mono">${{sim.lev}}x Safe</span>`
+              ? `<span class="tag tag-long mono">${{sim.lev}}x Safe</span><div class="pair-sub mono" style="justify-content:flex-end">${{sim.meetsMinOrder ? "$" + sim.notional.toFixed(0) + " size" : "Min $" + sim.minNotional}}</div>`
               : sim.status === "tight"
-              ? `<span class="tag tag-warn mono">${{sim.lev}}x Tight</span>`
+              ? `<span class="tag tag-warn mono">${{sim.lev}}x Tight</span><div class="pair-sub mono" style="justify-content:flex-end">${{sim.meetsMinOrder ? "$" + sim.notional.toFixed(0) + " size" : "Min $" + sim.minNotional}}</div>`
               : `<span class="tag tag-rekt mono">${{sim.lev}}x Liq&lt;SL</span>`)
-          : `<span class="mono" style="font-weight:600">${{sim.maxSafe}}x</span><div class="pair-sub" style="justify-content:flex-end">Rec ${{sim.suggested}}x</div>`;
+          : `<span class="mono" style="font-weight:600">${{sim.maxSafe}}x</span><div class="pair-sub mono" style="justify-content:flex-end">${{microSub}}</div>`;
 
         const btHtml = bt.total_trades
           ? `<div class="mono" style="font-weight:600">${{(Number(bt.win_rate || 0) * 100).toFixed(0)}}% WR</div>
@@ -1201,11 +1231,34 @@ def generate_html(payload: Dict) -> str:
         {{ v: 50, label: "50x" }},
         {{ v: 100, label: "100x", danger: true }}
       ];
+      const marginPresets = [2, 5, 8, 20, 100];
+      const mp = fut.micro_plan || null;
+
+      function buildMicroStatusHtml(simObj) {{
+        if (!simObj.meetsMinOrder) {{
+          return `
+            <div class="micro-status blocked" id="wbMicroStatus">
+              <span>Size <strong>$${{simObj.notional.toFixed(1)}}</strong> &lt; exchange min <strong>$${{simObj.minNotional}}</strong>. Raise margin or lev.</span>
+              ${{mp ? `<button type="button" class="micro-apply-btn" onclick="applyMicroPlan()">Use $${{mp.recommended_margin_usd}} @ ${{mp.recommended_leverage}}x</button>` : ""}}
+            </div>
+          `;
+        }}
+        const feePctOfTp = simObj.tpUsd > 0 ? (simObj.feeUsd / simObj.tpUsd * 100) : 0;
+        const feeNote = feePctOfTp > 20 ? ` · <span class="warn">Fee eats ${{feePctOfTp.toFixed(0)}}% of TP</span>` : "";
+        return `
+          <div class="micro-status" id="wbMicroStatus">
+            <span>Min order $${{simObj.minNotional}} OK · Est. fee <span class="mono">$${{simObj.feeUsd.toFixed(3)}}</span>${{feeNote}}</span>
+            ${{mp && mp.eligible_under_10 ? `<button type="button" class="micro-apply-btn" onclick="applyMicroPlan()">Micro $${{mp.recommended_margin_usd}} @ ${{mp.recommended_leverage}}x</button>` : ""}}
+          </div>
+        `;
+      }}
 
       const tierList = [5, 10, 20, 50, 100];
       const tierRowsHtml = tierList.map(lv => {{
         const ts = computeSim(s, lv, state.simMargin);
-        const stTag = ts.status === "safe"
+        const stTag = !ts.meetsMinOrder
+          ? `<span class="warn">&lt;$${{ts.minNotional}}</span>`
+          : ts.status === "safe"
           ? `<span class="pos">Safe</span>`
           : ts.status === "tight"
           ? `<span class="warn">Tight</span>`
@@ -1214,8 +1267,8 @@ def generate_html(payload: Dict) -> str:
           <tr onclick="setWorkbenchLev(${{lv}})" title="Click to apply ${{lv}}x">
             <td><strong>${{lv}}x</strong></td>
             <td>${{fmtPrice(ts.liqPrice)}}</td>
-            <td class="pos">+$${{ts.tpUsd.toFixed(0)}}</td>
-            <td class="neg">-$${{Math.abs(ts.slUsd).toFixed(0)}}</td>
+            <td class="pos">+$${{ts.netTpUsd.toFixed(2)}}</td>
+            <td class="neg">-$${{Math.abs(ts.netSlUsd).toFixed(2)}}</td>
             <td>${{stTag}}</td>
           </tr>
         `;
@@ -1254,13 +1307,19 @@ def generate_html(payload: Dict) -> str:
               ${{presets.map(p => `<button type="button" data-lev="${{p.v}}" class="lev-btn ${{p.danger ? "danger" : ""}} ${{state.simLev === p.v ? "active" : ""}}" onclick="setWorkbenchLev(${{p.v}})">${{p.label}}</button>`).join("")}}
             </div>
 
+            <div class="margin-presets" id="wbMarginPresets">
+              ${{marginPresets.map(m => `<button type="button" data-margin="${{m}}" class="lev-btn ${{state.simMargin === m ? "active" : ""}}" onclick="setWorkbenchMargin(${{m}}, true)">$${{m}}</button>`).join("")}}
+            </div>
+
             <div class="slider-row">
               <input id="wbLevSlider" type="range" min="0" max="100" step="1" value="${{state.simLev}}" aria-label="Leverage slider" oninput="setWorkbenchLev(Number(this.value), true)" />
-              <label class="margin-input-wrap" title="Isolated margin per trade in USDT">
+              <label class="margin-input-wrap" title="Isolated margin per trade in USDT (supports $1+)">
                 <span class="muted">$</span>
-                <input id="wbMarginInput" type="number" min="5" max="1000000" step="10" value="${{state.simMargin}}" aria-label="Margin in USDT" oninput="setWorkbenchMargin(Number(this.value))" />
+                <input id="wbMarginInput" type="number" min="1" max="1000000" step="0.5" value="${{state.simMargin}}" aria-label="Margin in USDT" oninput="setWorkbenchMargin(Number(this.value))" />
               </label>
             </div>
+
+            ${{buildMicroStatusHtml(sim)}}
 
             <div class="safety-banner ${{sim.status}}" id="wbSafetyBanner">
               <span>${{safetyCopy}}</span>
@@ -1269,13 +1328,13 @@ def generate_html(payload: Dict) -> str:
 
             <div class="sim-outcome" id="wbOutcome">
               <div class="outcome-box">
-                <div class="outcome-k">Est. profit at TP</div>
-                <div class="outcome-v pos">+$${{sim.tpUsd.toFixed(2)}}</div>
-                <div class="outcome-sub">+${{sim.roeTpPct.toFixed(1)}}% ROE &middot; $${{sim.notional.toLocaleString("en-US", {{ maximumFractionDigits: 0 }})}} size</div>
+                <div class="outcome-k">Net profit at TP (after fee)</div>
+                <div class="outcome-v pos">${{sim.netTpUsd >= 0 ? "+" : ""}}$${{sim.netTpUsd.toFixed(2)}}</div>
+                <div class="outcome-sub">+${{sim.roeTpPct.toFixed(1)}}% ROE &middot; $${{sim.notional.toFixed(1)}} size</div>
               </div>
               <div class="outcome-box">
-                <div class="outcome-k">Est. loss at SL</div>
-                <div class="outcome-v neg">-$${{Math.abs(sim.slUsd).toFixed(2)}}</div>
+                <div class="outcome-k">Net loss at SL (incl. fee)</div>
+                <div class="outcome-v neg">-$${{Math.abs(sim.netSlUsd).toFixed(2)}}</div>
                 <div class="outcome-sub">${{sim.roeSlPct.toFixed(1)}}% ROE &middot; ${{fut.margin?.mode || "isolated"}}</div>
               </div>
             </div>
@@ -1478,6 +1537,29 @@ def generate_html(payload: Dict) -> str:
       document.querySelectorAll("#wbPresets .lev-btn").forEach(btn => {{
         btn.classList.toggle("active", Number(btn.dataset.lev) === state.simLev);
       }});
+      document.querySelectorAll("#wbMarginPresets .lev-btn").forEach(btn => {{
+        btn.classList.toggle("active", Number(btn.dataset.margin) === state.simMargin);
+      }});
+      const mInput = document.getElementById("wbMarginInput");
+      if (mInput && document.activeElement !== mInput && Number(mInput.value) !== state.simMargin) {{
+        mInput.value = state.simMargin;
+      }}
+
+      const mp = fut.micro_plan || null;
+      const microEl = document.getElementById("wbMicroStatus");
+      if (microEl) {{
+        if (!sim.meetsMinOrder) {{
+          microEl.className = "micro-status blocked";
+          microEl.innerHTML = `<span>Size <strong>$${{sim.notional.toFixed(1)}}</strong> &lt; exchange min <strong>$${{sim.minNotional}}</strong>. Raise margin or lev.</span>` +
+            (mp ? `<button type="button" class="micro-apply-btn" onclick="applyMicroPlan()">Use $${{mp.recommended_margin_usd}} @ ${{mp.recommended_leverage}}x</button>` : "");
+        }} else {{
+          const feePctOfTp = sim.tpUsd > 0 ? (sim.feeUsd / sim.tpUsd * 100) : 0;
+          const feeNote = feePctOfTp > 20 ? ` · <span class="warn">Fee eats ${{feePctOfTp.toFixed(0)}}% of TP</span>` : "";
+          microEl.className = "micro-status";
+          microEl.innerHTML = `<span>Min order $${{sim.minNotional}} OK · Est. fee <span class="mono">$${{sim.feeUsd.toFixed(3)}}</span>${{feeNote}}</span>` +
+            (mp && mp.eligible_under_10 ? `<button type="button" class="micro-apply-btn" onclick="applyMicroPlan()">Micro $${{mp.recommended_margin_usd}} @ ${{mp.recommended_leverage}}x</button>` : "");
+        }}
+      }}
 
       const safetyCopy = sim.status === "safe"
         ? `Stop loss triggers safely before liquidation (+${{sim.bufPct.toFixed(2)}}% buffer)`
@@ -1495,13 +1577,13 @@ def generate_html(payload: Dict) -> str:
       if (outcome) {{
         outcome.innerHTML = `
           <div class="outcome-box">
-            <div class="outcome-k">Est. profit at TP</div>
-            <div class="outcome-v pos">+$${{sim.tpUsd.toFixed(2)}}</div>
-            <div class="outcome-sub">+${{sim.roeTpPct.toFixed(1)}}% ROE &middot; $${{sim.notional.toLocaleString("en-US", {{ maximumFractionDigits: 0 }})}} size</div>
+            <div class="outcome-k">Net profit at TP (after fee)</div>
+            <div class="outcome-v pos">${{sim.netTpUsd >= 0 ? "+" : ""}}$${{sim.netTpUsd.toFixed(2)}}</div>
+            <div class="outcome-sub">+${{sim.roeTpPct.toFixed(1)}}% ROE &middot; $${{sim.notional.toFixed(1)}} size</div>
           </div>
           <div class="outcome-box">
-            <div class="outcome-k">Est. loss at SL</div>
-            <div class="outcome-v neg">-$${{Math.abs(sim.slUsd).toFixed(2)}}</div>
+            <div class="outcome-k">Net loss at SL (incl. fee)</div>
+            <div class="outcome-v neg">-$${{Math.abs(sim.netSlUsd).toFixed(2)}}</div>
             <div class="outcome-sub">${{sim.roeSlPct.toFixed(1)}}% ROE &middot; ${{fut.margin?.mode || "isolated"}}</div>
           </div>
         `;
@@ -1514,7 +1596,9 @@ def generate_html(payload: Dict) -> str:
       if (tierTbody) {{
         tierTbody.innerHTML = [5, 10, 20, 50, 100].map(lv => {{
           const ts = computeSim(s, lv, state.simMargin);
-          const stTag = ts.status === "safe"
+          const stTag = !ts.meetsMinOrder
+            ? `<span class="warn">&lt;$${{ts.minNotional}}</span>`
+            : ts.status === "safe"
             ? `<span class="pos">Safe</span>`
             : ts.status === "tight"
             ? `<span class="warn">Tight</span>`
@@ -1523,15 +1607,14 @@ def generate_html(payload: Dict) -> str:
             <tr onclick="setWorkbenchLev(${{lv}})" title="Click to apply ${{lv}}x">
               <td><strong>${{lv}}x</strong></td>
               <td>${{fmtPrice(ts.liqPrice)}}</td>
-              <td class="pos">+$${{ts.tpUsd.toFixed(0)}}</td>
-              <td class="neg">-$${{Math.abs(ts.slUsd).toFixed(0)}}</td>
+              <td class="pos">+$${{ts.netTpUsd.toFixed(2)}}</td>
+              <td class="neg">-$${{Math.abs(ts.netSlUsd).toFixed(2)}}</td>
               <td>${{stTag}}</td>
             </tr>
           `;
         }}).join("");
       }}
 
-      // Also refresh the Safe Lev column in the table without touching workbench inputs
       if (state.safeLevOnly) {{
         renderSignalsTableOnly();
       }} else {{
@@ -1539,15 +1622,16 @@ def generate_html(payload: Dict) -> str:
           const rowSig = renderedRows[Number(tr.dataset.idx)];
           if (!rowSig) return;
           const rSim = computeSim(rowSig, state.simLev, state.simMargin);
+          const rMp = rowSig.metadata?.futures?.micro_plan;
           const cell = tr.children[4];
           if (!cell) return;
           cell.innerHTML = state.simLev > 0
             ? (rSim.status === "safe"
-                ? `<span class="tag tag-long mono">${{rSim.lev}}x Safe</span>`
+                ? `<span class="tag tag-long mono">${{rSim.lev}}x Safe</span><div class="pair-sub mono" style="justify-content:flex-end">${{rSim.meetsMinOrder ? "$" + rSim.notional.toFixed(0) + " size" : "Min $" + rSim.minNotional}}</div>`
                 : rSim.status === "tight"
-                ? `<span class="tag tag-warn mono">${{rSim.lev}}x Tight</span>`
+                ? `<span class="tag tag-warn mono">${{rSim.lev}}x Tight</span><div class="pair-sub mono" style="justify-content:flex-end">${{rSim.meetsMinOrder ? "$" + rSim.notional.toFixed(0) + " size" : "Min $" + rSim.minNotional}}</div>`
                 : `<span class="tag tag-rekt mono">${{rSim.lev}}x Liq&lt;SL</span>`)
-            : `<span class="mono" style="font-weight:600">${{rSim.maxSafe}}x</span><div class="pair-sub" style="justify-content:flex-end">Rec ${{rSim.suggested}}x</div>`;
+            : `<span class="mono" style="font-weight:600">${{rSim.maxSafe}}x</span><div class="pair-sub mono" style="justify-content:flex-end">${{rMp ? "Min $" + rMp.min_margin_usd : "Rec " + rSim.suggested + "x"}}</div>`;
         }});
       }}
     }}
@@ -1563,9 +1647,21 @@ def generate_html(payload: Dict) -> str:
       updateWorkbenchLiveOutputs();
     }};
 
-    window.setWorkbenchMargin = function(val) {{
-      state.simMargin = Math.max(5, Number(val) || 100);
+    window.setWorkbenchMargin = function(val, fromPreset) {{
+      const parsed = Number(val);
+      if (!Number.isFinite(parsed) || parsed < 0.5) return;
+      state.simMargin = Math.max(1, Math.min(1000000, parsed));
       updateWorkbenchLiveOutputs();
+    }};
+
+    window.applyMicroPlan = function() {{
+      const s = renderedRows.find(r => sigKey(r) === state.selectedKey);
+      const mp = s?.metadata?.futures?.micro_plan;
+      if (!mp) return;
+      state.simMargin = mp.recommended_margin_usd;
+      state.simLev = mp.recommended_leverage;
+      updateWorkbenchLiveOutputs();
+      showToast(`Applied micro setup: $${{mp.recommended_margin_usd}} @ ${{mp.recommended_leverage}}x`);
     }};
 
     window.copyCurrentSetup = function() {{
@@ -1580,6 +1676,7 @@ def generate_html(payload: Dict) -> str:
       state.search = "";
       state.direction = "all";
       state.strategy = "all";
+      state.microOnly = false;
       state.sniperOnly = false;
       state.safeLevOnly = false;
       state.positiveBtOnly = false;
@@ -1588,7 +1685,7 @@ def generate_html(payload: Dict) -> str:
       document.getElementById("searchInput").value = "";
       document.getElementById("strategyFilter").value = "all";
       document.querySelectorAll(".seg-btn").forEach(b => b.classList.toggle("active", b.dataset.dir === "all"));
-      ["sniperChip", "safeLevChip", "posBtChip", "confChip", "mtfChip"].forEach(id => document.getElementById(id).classList.remove("active"));
+      ["microChip", "sniperChip", "safeLevChip", "posBtChip", "confChip", "mtfChip"].forEach(id => document.getElementById(id).classList.remove("active"));
       renderSignalsList();
     }};
 
@@ -1636,6 +1733,14 @@ def generate_html(payload: Dict) -> str:
         renderSignalsList();
       }});
     }}
+    document.getElementById("microChip").addEventListener("click", e => {{
+      state.microOnly = !state.microOnly;
+      e.currentTarget.classList.toggle("active", state.microOnly);
+      if (state.microOnly && state.simMargin >= 10) {{
+        state.simMargin = 5;
+      }}
+      renderSignalsList();
+    }});
     wireChip("sniperChip", "sniperOnly");
     wireChip("safeLevChip", "safeLevOnly");
     wireChip("posBtChip", "positiveBtOnly");

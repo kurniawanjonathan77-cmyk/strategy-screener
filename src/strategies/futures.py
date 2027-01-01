@@ -87,6 +87,15 @@ class FuturesCalculator:
         (100, "DEGEN"),
     ]
 
+    # Typical Binance/Bybit/OKX USDT-M Futures minimum order notional (USD)
+    MIN_NOTIONAL_USD = {
+        "BTCUSDT": 100.0,
+        "ETHUSDT": 20.0,
+        "BNBUSDT": 10.0,
+        "SOLUSDT": 10.0,
+        "default": 5.0,
+    }
+
     def __init__(self, config: dict = None):
         self.config = config or {}
         futures_cfg = self.config.get("futures", {})
@@ -106,10 +115,69 @@ class FuturesCalculator:
         self.margin_mode = str(
             futures_cfg.get("margin_mode", execution_cfg.get("margin_mode", "isolated"))
         )
+        self.fee_round_trip = float(futures_cfg.get("fee_round_trip_pct", 0.0009))
+        self.micro_budget_usd = float(futures_cfg.get("micro_budget_usd", 10.0))
         self.funding_overrides = futures_cfg.get("funding_rates", {})
         raw_tiers = futures_cfg.get("leverage_tiers", [5, 10, 20, 50, 100])
         label_map = {3: "LOW", 5: "SAFE", 10: "MOD", 15: "MOD+", 20: "HIGH", 25: "HIGH", 50: "SCALP", 75: "DEGEN", 100: "DEGEN"}
         self.tiers_spec = [(int(t), label_map.get(int(t), f"{int(t)}x")) for t in raw_tiers]
+
+    def get_min_notional(self, symbol: str) -> float:
+        return float(self.MIN_NOTIONAL_USD.get(symbol, self.MIN_NOTIONAL_USD["default"]))
+
+    def calculate_micro_plan(
+        self,
+        symbol: str,
+        sl_distance: float,
+        tp_distance: float,
+        max_safe_leverage: int,
+        suggested_leverage: int,
+        budget_usd: float = None,
+    ) -> Dict:
+        """
+        Compute realistic <$10 entry feasibility for Binance/Bybit/OKX USDT-M Futures:
+        - Respects exchange minimum order notional ($5 alts, $10 SOL/BNB, $20 ETH, $100 BTC).
+        - Keeps leverage <= safe ceiling so SL triggers before liquidation.
+        - Models round-trip taker fee (~0.09% of notional) for honest net PnL in USD.
+        """
+        budget = float(budget_usd if budget_usd is not None else self.micro_budget_usd)
+        min_notional = self.get_min_notional(symbol)
+        # Safe usable leverage for micro account (capped at 15x on 1h / 25x max to avoid fee & wick drag)
+        safe_micro_lev = max(2, min(max_safe_leverage, max(suggested_leverage, 10), 25))
+
+        # Smallest margin ($) that satisfies exchange min notional at safe_micro_lev
+        min_margin_needed = max(1.0, round(min_notional / safe_micro_lev + 0.05, 2))
+        # Keep margin comfortable: at least $2 or min_margin_needed, capped at budget
+        rec_margin = min(budget, max(2.0, min_margin_needed))
+        if rec_margin * safe_micro_lev < min_notional:
+            # Try slightly higher leverage only if still strictly <= max_safe_leverage
+            needed_lev = int((min_notional / max(rec_margin, 0.5)) + 0.999)
+            if needed_lev <= max_safe_leverage:
+                safe_micro_lev = needed_lev
+
+        notional = rec_margin * safe_micro_lev
+        eligible = (min_margin_needed <= budget) and (notional >= min_notional) and (safe_micro_lev <= max_safe_leverage)
+
+        fee_usd = notional * self.fee_round_trip
+        gross_tp_usd = notional * tp_distance
+        gross_sl_usd = notional * sl_distance
+        net_tp_usd = gross_tp_usd - fee_usd
+        net_sl_usd = min(rec_margin, gross_sl_usd + fee_usd)
+        fee_share_of_tp = (fee_usd / gross_tp_usd * 100.0) if gross_tp_usd > 0 else 100.0
+
+        return {
+            "eligible_under_10": bool(eligible and min_margin_needed < 10.0),
+            "budget_usd": round(budget, 2),
+            "min_notional_usd": round(min_notional, 2),
+            "min_margin_usd": round(min_margin_needed, 2),
+            "recommended_margin_usd": round(rec_margin, 2),
+            "recommended_leverage": int(safe_micro_lev),
+            "notional_usd": round(notional, 2),
+            "est_fee_usd": round(fee_usd, 3),
+            "net_tp_usd": round(net_tp_usd, 2),
+            "net_sl_usd": round(-net_sl_usd, 2),
+            "fee_share_of_tp_pct": round(fee_share_of_tp, 1),
+        }
 
     def calculate(
         self,
@@ -339,7 +407,17 @@ def add_futures_to_signal(
     if "metadata" not in signal_dict:
         signal_dict["metadata"] = {}
 
+    micro_plan = calc.calculate_micro_plan(
+        symbol=signal_dict["symbol"],
+        sl_distance=metrics.sl_distance_pct / 100.0,
+        tp_distance=metrics.tp_distance_pct / 100.0,
+        max_safe_leverage=metrics.max_safe_leverage,
+        suggested_leverage=metrics.suggested_leverage,
+    )
+
     signal_dict["metadata"]["futures"] = {
+        "micro_plan": micro_plan,
+        "min_notional_usd": micro_plan["min_notional_usd"],
         "leverage": {
             "suggested": int(metrics.suggested_leverage),
             "aggressive": int(metrics.aggressive_leverage),
