@@ -73,7 +73,11 @@ class Scalp50xStrategy(BaseStrategy):
         return df
 
     def generate_signal(
-        self, df: pd.DataFrame, symbol: str, precomputed: bool = False
+        self,
+        df: pd.DataFrame,
+        symbol: str,
+        precomputed: bool = False,
+        live_scan: bool = False,
     ) -> Optional[Signal]:
         if len(df) < max(self.ema_htf, self.vwap_period) + 10:
             return None
@@ -172,6 +176,10 @@ class Scalp50xStrategy(BaseStrategy):
                 short_score += 1
                 short_reasons.append(f"5m Vol {vol_ratio:.1f}x")
 
+        entry_type = "market"
+        limit_dist_pct = 0.0
+        entry = price
+
         if long_score >= 5 and long_score > short_score:
             direction = "long"
             reasons = long_reasons
@@ -180,6 +188,42 @@ class Scalp50xStrategy(BaseStrategy):
             direction = "short"
             reasons = short_reasons
             confidence = min(0.92, 0.56 + short_score * 0.045)
+        elif live_scan and (macro_bull or macro_bear):
+            # Live scan fallback: if no exact 5m market trigger closed on this bar,
+            # provide a resting 5m pullback Limit Order at EMA21 / 4h VWAP / Swing S&R
+            # so 50x setups stay actionable across 30-min scan intervals without chasing!
+            direction = "long" if macro_bull else "short"
+            levels = (
+                [("5m EMA21", ema_m), ("4h VWAP", vwap), ("5m EMA50", ema_s), ("5m Swing Low", prev_sw_low)]
+                if direction == "long"
+                else [("5m EMA21", ema_m), ("4h VWAP", vwap), ("5m EMA50", ema_s), ("5m Swing High", prev_sw_high)]
+            )
+            valid = []
+            for lbl, lvl in levels:
+                if lvl <= 0:
+                    continue
+                if direction == "long" and lvl < price:
+                    d = (price - lvl) / price
+                    if 0.0015 <= d <= 0.012:
+                        valid.append((lbl, lvl, d))
+                elif direction == "short" and lvl > price:
+                    d = (lvl - price) / price
+                    if 0.0015 <= d <= 0.012:
+                        valid.append((lbl, lvl, d))
+            if not valid:
+                return None
+            # Pick closest strong pullback level (prefer confluence within 0.25%)
+            best = min(valid, key=lambda x: x[2])
+            peers = [x for x in valid if abs(x[1] - best[1]) / best[1] <= 0.0025]
+            entry = float(np.mean([x[1] for x in peers]))
+            limit_dist_pct = abs(entry - price) / price * 100.0
+            entry_type = "limit"
+            names = " + ".join(x[0] for x in peers[:2])
+            reasons = [
+                f"50x Limit pullback at {names} ({limit_dist_pct:.2f}% away)",
+                f"5m + 8h/16h {direction} trend · ATR {atr_pct * 100:.2f}%",
+            ]
+            confidence = min(0.88, 0.58 + len(peers) * 0.06 + (0.04 if vol_ratio >= 1.15 else 0.0))
         else:
             return None
 
@@ -187,17 +231,17 @@ class Scalp50xStrategy(BaseStrategy):
         atr_sl_pct = max(self.min_sl_pct, min(self.max_sl_pct, atr_pct * self.atr_sl_mult))
         sl_pct = atr_sl_pct
 
-        if direction == "long" and sweep_sl_long and sweep_sl_long < price:
-            wick_dist = (price - sweep_sl_long) / price
-            if self.min_sl_pct <= wick_dist <= self.max_sl_pct:
-                sl_pct = wick_dist
-        elif direction == "short" and sweep_sl_short and sweep_sl_short > price:
-            wick_dist = (sweep_sl_short - price) / price
-            if self.min_sl_pct <= wick_dist <= self.max_sl_pct:
-                sl_pct = wick_dist
+        if entry_type == "market":
+            if direction == "long" and sweep_sl_long and sweep_sl_long < price:
+                wick_dist = (price - sweep_sl_long) / price
+                if self.min_sl_pct <= wick_dist <= self.max_sl_pct:
+                    sl_pct = wick_dist
+            elif direction == "short" and sweep_sl_short and sweep_sl_short > price:
+                wick_dist = (sweep_sl_short - price) / price
+                if self.min_sl_pct <= wick_dist <= self.max_sl_pct:
+                    sl_pct = wick_dist
 
         tp_pct = sl_pct * self.rr_target
-        entry = price
         if direction == "long":
             stop = entry * (1.0 - sl_pct)
             target = entry * (1.0 + tp_pct)
@@ -223,9 +267,12 @@ class Scalp50xStrategy(BaseStrategy):
                 "leverage_class": "scalp_50x",
                 "target_leverage": 50,
                 "native_leverage_range": [25, 50],
-                "entry_type": "market",
+                "entry_type": entry_type,
+                "current_market_price": round(price, 8),
+                "limit_distance_pct": round(limit_dist_pct, 2),
                 "sl_distance_pct": round(sl_pct * 100.0, 2),
                 "tp_distance_pct": round(tp_pct * 100.0, 2),
+                "fee_round_trip_override": 0.0006 if entry_type == "limit" else 0.0009,
                 "rsi_7": round(rsi, 1),
                 "volume_ratio": round(vol_ratio, 2),
                 "reasons": reasons,

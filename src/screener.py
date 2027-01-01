@@ -542,7 +542,7 @@ class StrategyScreener:
                 if len(df_5m) < 220:
                     continue
                 try:
-                    sig = s50.generate_signal(df_5m, symbol)
+                    sig = s50.generate_signal(df_5m, symbol, live_scan=True)
                     if sig:
                         _enrich_and_collect(symbol, "scalp_50x", sig, "5m")
                 except Exception as e:
