@@ -97,9 +97,10 @@ class StrategyScreener:
         """Main screening pipeline."""
         logger.info("Starting strategy screening...")
 
-        # 1. Discover symbols & prefetch live funding/OI in parallel
+        # 1. Discover symbols, fetch live exchangeInfo filters & prefetch funding/OI in parallel
         await asyncio.gather(
             self._discover_symbols(),
+            self.binance.get_exchange_info(),
             self.live_futures.fetch_all(),
             return_exceptions=True,
         )
@@ -147,11 +148,12 @@ class StrategyScreener:
 
         # 5b. Load, grade, and update Live Signal History + $10 Compounding Paper Equity
         history_data = None
+        alert_signals = self.all_signals
         if self.history_tracker.enabled:
             logger.info("Updating live signal history & $10 compounding paper equity...")
             records = await self.history_tracker.load_existing()
 
-            # Fetch recent klines for any active history symbol missing from current discovery
+            # Fetch recent klines for any active history symbol missing from current discovery (1h, 15m, 5m)
             missing_1h = sorted(
                 {
                     r["symbol"]
@@ -162,11 +164,43 @@ class StrategyScreener:
                 }
             )
             if missing_1h:
-                logger.info(f"Fetching klines for {len(missing_1h)} active history symbols outside discovery...")
+                logger.info(f"Fetching 1h klines for {len(missing_1h)} active history symbols outside discovery...")
                 extra = await self.binance.get_multiple_market_data(missing_1h[:30], interval="1h", days=15)
                 for sym, data in extra.items():
                     if not data.ohlcv.empty:
                         market_data_1h[sym] = data.ohlcv
+
+            missing_15m = sorted(
+                {
+                    r["symbol"]
+                    for r in records
+                    if r.get("status") in ACTIVE_STATUSES
+                    and r.get("timeframe") == "15m"
+                    and r.get("symbol")
+                    and r["symbol"] not in market_data_15m
+                }
+            )
+            if missing_15m:
+                extra_15m = await self.binance.get_multiple_market_data(missing_15m[:20], interval="15m", days=4)
+                for sym, data in extra_15m.items():
+                    if not data.ohlcv.empty:
+                        market_data_15m[sym] = data.ohlcv
+
+            missing_5m = sorted(
+                {
+                    r["symbol"]
+                    for r in records
+                    if r.get("status") in ACTIVE_STATUSES
+                    and r.get("timeframe") == "5m"
+                    and r.get("symbol")
+                    and r["symbol"] not in market_data_5m
+                }
+            )
+            if missing_5m:
+                extra_5m = await self.binance.get_multiple_market_data(missing_5m[:20], interval="5m", days=2)
+                for sym, data in extra_5m.items():
+                    if not data.ohlcv.empty:
+                        market_data_5m[sym] = data.ohlcv
 
             records = self.history_tracker.grade_records(
                 records, market_data_1h, market_data_15m, market_data_5m
@@ -174,12 +208,14 @@ class StrategyScreener:
             records, added_count = self.history_tracker.record_new_signals(
                 records, self.all_signals, market_regime=self.market_regime
             )
+            # Only newly admitted VALID_SETUP signals (passing dedup + cooldown + min-notional) trigger alerts
+            alert_signals = list(self.history_tracker.last_added_signals)
             history_data = self.history_tracker.build_and_save(records, output_dir="docs")
             hs = history_data.get("summary", {})
             logger.info(
                 f"Live history updated: +{added_count} new | total={hs.get('total_recorded', 0)} | "
                 f"closed={hs.get('total_closed', 0)} (W:{hs.get('wins', 0)} BE:{hs.get('breakevens', 0)} "
-                f"L:{hs.get('losses', 0)} LIQ:{hs.get('liquidations', 0)}) | "
+                f"L:{hs.get('losses', 0)} LIQ:{hs.get('liquidations', 0)} TE:{hs.get('time_exits', 0)}) | "
                 f"paper=${hs.get('current_balance_usd', 10.0):.2f} ({hs.get('total_return_pct', 0.0):+.1f}%)"
             )
 
@@ -201,8 +237,8 @@ class StrategyScreener:
         # 7. Save summary JSON
         self._save_json_output()
 
-        # 8. Optional Telegram / Discord alerts
-        await self.notifier.notify(self.all_signals, self.market_regime)
+        # 8. Optional Telegram / Discord alerts (strictly deduped + cooldown-filtered VALID_SETUP signals)
+        await self.notifier.notify(alert_signals, self.market_regime)
 
         logger.info("Screening complete!")
 
@@ -521,6 +557,7 @@ class StrategyScreener:
             signal.metadata["position_size_pct"] = screening_cfg.get("default_position_size_pct", 0.02)
 
             live_fut = self.live_futures.get(symbol)
+            sym_filters = self.binance.get_symbol_filters(symbol)
             if futures_cfg.get("enabled", False):
                 signal_dict = signal.to_dict()
                 portfolio_value = float(futures_cfg.get("portfolio_value_usdt", 10.0))
@@ -531,6 +568,7 @@ class StrategyScreener:
                     live_funding_rate=live_fut.funding_rate_8h if live_fut else None,
                     open_interest_usd=live_fut.open_interest_usd if live_fut else 0.0,
                     funding_source=f"live:{live_fut.source}" if live_fut else "estimated",
+                    symbol_filters=sym_filters,
                 )
                 signal.metadata.update(signal_dict["metadata"])
 
@@ -619,6 +657,7 @@ class StrategyScreener:
                 futures_meta=sig.metadata.get("futures"),
                 symbol_stats=stats_24h,
                 agreeing_strategies=agreeing,
+                symbol_filters=self.binance.get_symbol_filters(sig.symbol),
             )
 
             sig.confidence = eval_res["confidence"]

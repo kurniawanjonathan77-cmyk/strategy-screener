@@ -236,9 +236,13 @@ backtest:
   max_symbols: 40                 # Walk-forward top N liquid symbols per run
   fee_round_trip_pct: 0.0008      # 0.08% taker fee + slippage estimate
   trade_notional_usd: 1000.0      # Normalized per-trade notional USD
-  breakeven_at_r: 0.95            # Lock BE (+0.15%) at 0.95R (empirically optimal across 1h MR & 5m/15m Orderflow)
+  breakeven_at_r: 0.95            # Arm BE (+0.15%) ONLY after a candle CLOSES past TP1 (0.95R)
   breakeven_lock_pct: 0.0015
   simulate_leverages: [5, 10, 20, 50, 100]
+  time_stops_hours:
+    mean_reversion_1h: 8.0        # Exit at market (TIME_EXIT) if TP1 not reached within 8h
+    mean_reversion_15m: 4.0
+    scalp_5m: 1.5                 # Exit scalp 5m if TP1 not reached within 1.5h
 
   walk_forward:
     train_window_days: 15
@@ -292,6 +296,7 @@ futures:
   max_sl_margin_risk_pct: 0.25     # Cap recommended SL loss at <=25% of isolated margin!
   position_size_pct: 0.02          # 2% of portfolio per trade
   portfolio_value_usdt: 10         # Default micro-capital portfolio ($10)
+  risk_per_trade_pct: 0.02         # Default risk per trade = 2% of account equity
 
   # Fallback funding rate estimates (8h rate) when symbol is absent from live feeds
   funding_rates:
@@ -312,6 +317,18 @@ history:
   exclude_experimental: true       # Exclude experimental 100x limit setups from automated $10 paper journal
   paper_start_balance_usd: 10.0
   paper_margin_fraction: 0.15      # 15% of equity per trade ($1.50 initial margin on $10 — optimal Kelly sizing)
+  pending_expiry_hours:
+    "5m": 2.0
+    "15m": 6.0
+    "1h": 24.0
+  cooldown_hours:
+    "5m": 1.0
+    "15m": 4.0
+    "1h": 8.0
+  time_stops_hours:
+    mean_reversion_1h: 8.0
+    mean_reversion_15m: 4.0
+    scalp_5m: 1.5
 
 # === Optional Alerts (configured via GitHub Secrets) ===
 alerts:

@@ -2,11 +2,19 @@
 
 import os
 from datetime import datetime, timezone
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 import aiohttp
 from loguru import logger
 
+from src.history.tracker import (
+    ACTIVE_STATUSES,
+    CANCELLED_STATUSES,
+    CLOSED_STATUSES,
+    DEFAULT_COOLDOWN_HOURS,
+    _ensure_utc,
+    _parse_iso,
+)
 from src.strategies.base import Signal
 
 
@@ -43,18 +51,50 @@ class AlertNotifier:
     def has_discord(self) -> bool:
         return bool(self.discord_webhook)
 
-    def select_alert_signals(self, signals: List[Signal]) -> List[Signal]:
-        """Deduplicate by (symbol, direction) and select top high-conviction signals."""
+    def select_alert_signals(
+        self,
+        signals: List[Signal],
+        existing_records: Optional[List[Dict]] = None,
+        now: Optional[datetime] = None,
+        cooldown_hours: Optional[Dict[str, float]] = None,
+    ) -> List[Signal]:
+        """Select VALID_SETUP signals passing min-notional, dedup, and per-TF cooldown."""
+        now_dt = _ensure_utc(now)
+        cd_map = {**DEFAULT_COOLDOWN_HOURS, **(cooldown_hours or {})}
+        active_keys = set()
+        latest_finished: Dict[tuple, datetime] = {}
+
+        if existing_records:
+            for r in existing_records:
+                st = r.get("status", "")
+                k = (r.get("symbol", ""), str(r.get("timeframe", "1h")), r.get("direction", ""))
+                if st in ACTIVE_STATUSES:
+                    active_keys.add(k)
+                elif st in (CLOSED_STATUSES | CANCELLED_STATUSES):
+                    end_dt = _parse_iso(r.get("closed_at") or r.get("updated_at") or r.get("created_at"))
+                    if end_dt is not None:
+                        prev = latest_finished.get(k)
+                        if prev is None or end_dt > prev:
+                            latest_finished[k] = end_dt
+
         seen = set()
+        seen_tf = set()
         selected: List[Signal] = []
 
         for sig in signals:
             if sig.strategy == "polymarket_arb":
                 continue
-            status = sig.metadata.get("setup_status")
+            meta = sig.metadata or {}
+            status = meta.get("setup_status")
             if status is not None and status != "VALID_SETUP":
                 continue
-            conf_meta = sig.metadata.get("confluence", {})
+            if meta.get("experimental") or sig.strategy == "ultra_100x":
+                continue
+            risk_sz = (meta.get("trade_plan") or {}).get("risk_sizing") or {}
+            if risk_sz.get("below_min_notional") or risk_sz.get("margin_exceeds_equity"):
+                continue
+
+            conf_meta = meta.get("confluence", {})
             conf_count = conf_meta.get("independent_count", conf_meta.get("count", 1))
 
             if sig.confidence < self.min_confidence:
@@ -62,10 +102,21 @@ class AlertNotifier:
             if self.require_confluence and conf_count < 2:
                 continue
 
+            tf = str(meta.get("timeframe", "1h"))
+            tf_key = (sig.symbol, tf, sig.direction)
+            if tf_key in active_keys:
+                continue
+            last_end = latest_finished.get(tf_key)
+            if last_end is not None:
+                cd_h = float(cd_map.get(tf, DEFAULT_COOLDOWN_HOURS.get(tf, 8.0)))
+                if (now_dt - last_end).total_seconds() < cd_h * 3600.0:
+                    continue
+
             key = (sig.symbol, sig.direction)
-            if key in seen:
+            if key in seen or tf_key in seen_tf:
                 continue
             seen.add(key)
+            seen_tf.add(tf_key)
             selected.append(sig)
             if len(selected) >= self.max_signals:
                 break

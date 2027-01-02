@@ -843,7 +843,7 @@ def generate_html(payload: Dict) -> str:
       </div>
 
       <div class="mobile-ctrl-bar">
-        <button class="m-ctrl-btn tnum" id="mobileSizingBtn" type="button">Margin $5 / Auto</button>
+        <button class="m-ctrl-btn tnum" id="mobileSizingBtn" type="button">Risk 2% ($10) / Auto</button>
         <div style="display:flex;align-items:center;gap:8px">
           <span class="faint tnum" id="mobileCount" style="font-size:.8rem">0</span>
           <button class="m-ctrl-btn" id="mobileFilterBtn" type="button">Filters</button>
@@ -852,6 +852,30 @@ def generate_html(payload: Dict) -> str:
 
       <div class="sizing-bar" id="sizingBar">
         <div class="sz-group">
+          <span class="sz-label">Mode</span>
+          <div class="seg-inline" id="sizingModeSeg">
+            <button type="button" class="active" data-mode="risk">Risk % Equity</button>
+            <button type="button" data-mode="margin">Margin ($)</button>
+          </div>
+        </div>
+
+        <div class="sz-group">
+          <span class="sz-label">Account equity ($)</span>
+          <input class="num-input tnum" id="equityInput" type="number" inputmode="decimal" min="1" max="10000000" step="1" value="10" aria-label="Account equity in USD" />
+        </div>
+
+        <div class="sz-group" id="riskGroup">
+          <span class="sz-label">Risk per trade (% equity)</span>
+          <div class="seg-inline" id="riskPresets">
+            <button type="button" data-r="1">1%</button>
+            <button type="button" class="active" data-r="2">2%</button>
+            <button type="button" data-r="3">3%</button>
+            <button type="button" data-r="5">5%</button>
+          </div>
+          <input class="num-input tnum" id="riskPctInput" type="number" inputmode="decimal" min="0.1" max="50" step="0.5" value="2" aria-label="Risk per trade percent of equity" style="width:58px" />
+        </div>
+
+        <div class="sz-group" id="marginGroup" style="display:none">
           <span class="sz-label">Margin</span>
           <div class="seg-inline" id="marginPresets">
             <button type="button" data-m="2">$2</button>
@@ -874,6 +898,7 @@ def generate_html(payload: Dict) -> str:
           </div>
           <input class="lev-range" id="levSlider" type="range" min="0" max="100" step="1" value="0" aria-label="Leverage slider" />
           <span class="tnum" id="levReadout" style="min-width:34px;font-weight:500">Auto</span>
+          <span class="tag-outline">ISOLATED only</span>
         </div>
       </div>
     </div>
@@ -948,8 +973,8 @@ def generate_html(payload: Dict) -> str:
   <!-- VIEW 2: BACKTESTS -->
   <section class="view" id="view-backtest">
     <div class="page-sheet">
-      <h1 class="sheet-title">Walk-forward backtests</h1>
-      <p class="sheet-sub">Historical Binance candles with 0.08% fee modeling, 0.95R breakeven lock, and intra-candle MAE liquidation simulation.</p>
+      <h1 class="sheet-title">Walk-forward backtests (Historical)</h1>
+      <p class="sheet-sub">Historical Binance walk-forward simulation — structurally separate from the Out-of-Sample Live Paper Track Record in the History tab. Conservative assumptions: 0.08% fee modeling; worst-case SL-first intrabar conflict rule (when one candle touches both SL and TP, SL is assumed hit first); TP1 (partial 40–50%, BE after candle close) moves SL to BE starting on the next bar only after a setup-TF candle closes past TP1; time-stops (MR 1h 8h, MR 15m 4h, Scalp 5m 1.5h) exit as TIME_EXIT (excluded from full TP wins).</p>
 
       <div class="charts-2col">
         <div class="chart-wrap">
@@ -1014,15 +1039,60 @@ def generate_html(payload: Dict) -> str:
   <!-- VIEW 2B: LIVE SIGNAL HISTORY & $10 PAPER EQUITY -->
   <section class="view" id="view-history">
     <div class="page-sheet">
-      <h1 class="sheet-title">Live signal history</h1>
-      <p class="sheet-sub">v4 Evidence-Calibrated journal (Valid Setup only: 0-100 calibrated score &ge;65, Net R:R &ge;1.5, PF &gt;1.2, &ge;$15M liquidity, 0.95R breakeven lock). Paper equity starts at $10 (15% compounding margin, max 4 concurrent positions, max 2 per direction).</p>
+      <h1 class="sheet-title">Live signal history &amp; Out-of-Sample Track Record</h1>
+      <p class="sheet-sub">Live paper journal (Valid Setup only, realistic PENDING &rarr; OPEN zone fills, CANCELLED_SL/TP_BEFORE_FILL &amp; per-TF expiry excluded from WR/PF, fee+slippage deducted on all PnL, worst-case SL-first intrabar, TP1 (partial 40–50%, BE after candle close), and MR/Scalp time-stops). Separated from historical Walk-Forward Backtests.</p>
 
       <div class="stat-strip tnum" id="histSummaryStrip"></div>
 
+      <!-- Dedicated Out-of-Sample Live Paper Track Record Panel (Per Strategy & Per Leverage Class) -->
+      <div id="trackRecordPanel" style="margin-bottom:24px;padding:14px 16px;border:1px solid var(--line);background:var(--bg-subtle)">
+        <div class="sec-head" style="margin-bottom:10px">
+          <span>Out-of-Sample Track Record (Live Paper &middot; Valid Setups Only)</span>
+          <span id="trSampleBadge"></span>
+        </div>
+        <div class="stat-strip tnum" id="trOverallStrip" style="margin-bottom:14px;background:var(--bg)"></div>
+        <div class="sec-head"><span>By Strategy (Closed / TIME_EXIT)</span><span>Net PnL after fee + slippage</span></div>
+        <div class="sheet-table-wrap" style="margin-bottom:16px;background:var(--bg)">
+          <table class="sheet-table">
+            <thead>
+              <tr>
+                <th>Strategy</th>
+                <th class="num">Closed (n)</th>
+                <th class="num">WR %</th>
+                <th class="num">PF (net)</th>
+                <th class="num">Expectancy ($ / R)</th>
+                <th class="num">Max DD (% / R)</th>
+                <th>Outcomes (TP2 / BE / SL / TE)</th>
+                <th>Sample</th>
+              </tr>
+            </thead>
+            <tbody id="trStrategyTbody"></tbody>
+          </table>
+        </div>
+        <div class="sec-head"><span>By Leverage Class (Closed / TIME_EXIT)</span><span>ISOLATED only</span></div>
+        <div class="sheet-table-wrap" style="margin-bottom:0;background:var(--bg)">
+          <table class="sheet-table">
+            <thead>
+              <tr>
+                <th>Leverage Class</th>
+                <th class="num">Closed (n)</th>
+                <th class="num">WR %</th>
+                <th class="num">PF (net)</th>
+                <th class="num">Expectancy ($ / R)</th>
+                <th class="num">Max DD (% / R)</th>
+                <th>Outcomes (TP2 / BE / SL / TE)</th>
+                <th>Sample</th>
+              </tr>
+            </thead>
+            <tbody id="trClassTbody"></tbody>
+          </table>
+        </div>
+      </div>
+
       <div class="chart-wrap" style="margin-bottom:24px">
-        <div class="sec-head"><span>$10 micro paper equity curve</span><span id="eqCurveMeta">15% compounding margin per trade</span></div>
+        <div class="sec-head"><span>$10 micro paper equity curve</span><span id="eqCurveMeta">15% compounding margin per trade (net of fee+slippage)</span></div>
         <div class="chart-box" id="eqChartBox"><canvas id="equityChart"></canvas></div>
-        <div class="eq-empty" id="eqEmptyNote" style="display:none">Live tracking is active. Signals logged in this scan are being monitored and the equity curve will plot as soon as trades close at TP, 0.95R BE, or SL.</div>
+        <div class="eq-empty" id="eqEmptyNote" style="display:none">Live tracking is active. Signals start as PENDING until entry_range is touched and the equity curve plots once VALID_SETUP trades close at TP2, BE, SL, or TIME_EXIT.</div>
       </div>
 
       <div class="hist-controls">
@@ -1032,8 +1102,9 @@ def generate_html(payload: Dict) -> str:
           <button type="button" data-hs="closed">Closed</button>
           <button type="button" data-hs="WIN">Win</button>
           <button type="button" data-hs="BE">BE</button>
+          <button type="button" data-hs="TIME_EXIT">Time Exit</button>
           <button type="button" data-hs="LOSS">Loss</button>
-          <button type="button" data-hs="EXPIRED">Expired</button>
+          <button type="button" data-hs="CANCELLED">Cancelled / Exp.</button>
         </div>
         <select class="ctrl-select" id="histClassFilter" aria-label="Filter history leverage class">
           <option value="all">All leverage classes</option>
@@ -1134,6 +1205,9 @@ def generate_html(payload: Dict) -> str:
       safeOnly: false,
       posBtOnly: false,
       confOnly: false,
+      sizingMode: "risk",
+      equityUsd: 10,
+      riskPct: 2,
       simMargin: 5,
       simLev: 0,
       selectedKey: null
@@ -1195,12 +1269,25 @@ def generate_html(payload: Dict) -> str:
       window.__t = setTimeout(() => el.classList.remove("show"), 1800);
     }}
 
+    function floorToStep(val, step) {{
+      if (!Number.isFinite(val) || val <= 0) return 0;
+      if (!Number.isFinite(step) || step <= 0) return val;
+      if (val < step) return 0;
+      const steps = Math.floor((val / step) + 1e-12);
+      if (steps <= 0) return 0;
+      const stepStr = step.toFixed(10).replace(/0+$/, "");
+      const decs = (stepStr.split(".")[1] || "").length;
+      return Number((steps * step).toFixed(Math.min(8, decs)));
+    }}
+
     function computeSim(s, overrideLev, marginUsd) {{
       const entry = Number(s.entry_price || 0);
       const sl = Number(s.stop_loss || 0);
       const tp = Number(s.take_profit || 0);
       const dir = s.direction === "short" ? "short" : "long";
-      const fut = s.metadata?.futures || {{}};
+      const meta = s.metadata || {{}};
+      const fut = meta.futures || {{}};
+      const plan = meta.trade_plan || {{}};
       const mmr = Number(fut.margin?.maintenance_pct || 0.5) / 100.0;
       const suggested = Number(fut.leverage?.suggested || 1);
       const maxSafe = Number(fut.leverage?.max_safe || 1);
@@ -1216,28 +1303,70 @@ def generate_html(payload: Dict) -> str:
         : 0;
       const slBeforeLiq = bufPct > 0;
       const status = !slBeforeLiq ? "rekt" : bufPct < 1.0 ? "tight" : "safe";
+      const safeLev2x = Math.max(1, Math.min(100, Math.floor(1 / Math.max(2 * slDist + mmr, 1e-4))));
 
-      const notional = marginUsd * lev;
-      const minNotional = Number(fut.min_notional_usd || (s.symbol === "BTCUSDT" ? 100 : s.symbol === "ETHUSDT" ? 20 : (s.symbol === "SOLUSDT" || s.symbol === "BNBUSDT") ? 10 : 5));
-      const feeRt = Number(fut.fee_round_trip_pct || 0.09) / 100.0;
-      const feeUsd = notional * feeRt;
+      const minNotional = Number(
+        fut.min_notional_usd || plan.exchange_filters?.min_notional_usd ||
+        (s.symbol === "BTCUSDT" ? 50 : s.symbol === "ETHUSDT" ? 20 : (s.symbol === "SOLUSDT" || s.symbol === "BNBUSDT") ? 10 : 5)
+      );
+      const stepSize = Number(fut.step_size || plan.exchange_filters?.step_size || 0);
+      const feeRtPct = Number(fut.fee_round_trip_pct ?? plan.fee_round_trip_pct ?? 0.09);
+      const slipPct = Number(meta.slippage_est_pct ?? plan.slippage_est_pct ?? 0.03);
+      const costDec = (feeRtPct + slipPct) / 100.0;
+      const equity = Math.max(0.01, Number(state.equityUsd || 10));
+      const riskPctVal = Math.max(0.01, Number(state.riskPct || 2));
+
+      let notional = 0;
+      let rawNotional = 0;
+      let qty = 0;
+      let marginUsed = 0;
+      let riskUsd = 0;
+      let minEquityNeeded = 0;
+
+      if (state.sizingMode === "risk") {{
+        riskUsd = equity * (riskPctVal / 100.0);
+        rawNotional = (slDist + costDec) > 0 ? riskUsd / (slDist + costDec) : 0;
+        const rawQty = entry > 0 ? rawNotional / entry : 0;
+        qty = stepSize > 0 ? floorToStep(rawQty, stepSize) : rawQty;
+        notional = stepSize > 0 ? qty * entry : rawNotional;
+        marginUsed = lev > 0 ? notional / lev : 0;
+        minEquityNeeded = (minNotional * (slDist + costDec)) / (riskPctVal / 100.0);
+      }} else {{
+        marginUsed = Math.max(0.01, Number(marginUsd || state.simMargin || 5));
+        rawNotional = marginUsed * lev;
+        const rawQty = entry > 0 ? rawNotional / entry : 0;
+        qty = stepSize > 0 ? floorToStep(rawQty, stepSize) : rawQty;
+        notional = stepSize > 0 ? qty * entry : rawNotional;
+        riskUsd = Math.min(marginUsed, notional * (slDist + costDec));
+      }}
+
+      const belowMinNotional = (notional < minNotional) || (stepSize > 0 && qty <= 0);
+      const marginExceedsEquity = marginUsed > equity;
+      const meetsMinOrder = !belowMinNotional;
+
+      const feeUsd = notional * (feeRtPct / 100.0);
+      const slipUsd = notional * (slipPct / 100.0);
+      const totalCostUsd = feeUsd + slipUsd;
       const grossTpUsd = notional * tpDist;
-      const grossSlUsd = slBeforeLiq ? Math.min(marginUsd, notional * slDist) : marginUsd;
-      const netTpUsd = grossTpUsd - feeUsd;
-      const netSlUsd = -Math.min(marginUsd, grossSlUsd + feeUsd);
-      const tpRoiPct = marginUsd > 0 ? (netTpUsd / marginUsd) * 100 : 0;
-      const slRiskPct = marginUsd > 0 ? (Math.abs(netSlUsd) / marginUsd) * 100 : 100;
-      const meetsMinOrder = notional >= minNotional;
+      const grossSlUsd = slBeforeLiq ? Math.min(marginUsed, notional * slDist) : marginUsed;
+      const netTpUsd = notional > 0 ? (grossTpUsd - totalCostUsd) : 0;
+      const netSlUsd = marginUsed > 0 ? -Math.min(marginUsed, grossSlUsd + totalCostUsd) : 0;
+      const tpRoiPct = marginUsed > 0 ? (netTpUsd / marginUsed) * 100 : 0;
+      const slRiskPct = marginUsed > 0 ? (Math.abs(netSlUsd) / marginUsed) * 100 : 0;
+      const eqRiskPct = equity > 0 ? (Math.abs(netSlUsd) / equity) * 100 : 0;
 
       const levClass = getLevClass(s);
       const clsInfo = CLASS_META[levClass] || CLASS_META.swing_5x_15x;
       const isMismatch = overrideLev > 0 && (overrideLev > clsInfo.maxNative || !slBeforeLiq);
 
       return {{
-        lev, suggested, maxSafe, liqPrice, bufPct, slBeforeLiq, status,
-        notional, minNotional, meetsMinOrder, feeUsd, feeRtPct: feeRt * 100,
-        netTpUsd, netSlUsd, tpRoiPct, slRiskPct,
+        lev, suggested, maxSafe, safeLev2x, liqPrice, bufPct, slBeforeLiq, status,
+        notional, rawNotional, qty, stepSize, marginUsed, equity, riskPctVal, riskUsd,
+        minNotional, minEquityNeeded, belowMinNotional, marginExceedsEquity, meetsMinOrder,
+        feeUsd, slipUsd, totalCostUsd, feeRtPct, slipPct,
+        netTpUsd, netSlUsd, tpRoiPct, slRiskPct, eqRiskPct,
         slDistPct: slDist * 100, tpDistPct: tpDist * 100,
+        isolatedWarning: lev >= 20,
         levClass, clsLabel: clsInfo.label, clsShort: clsInfo.shortLabel, isMismatch
       }};
     }}
@@ -1294,18 +1423,40 @@ def generate_html(payload: Dict) -> str:
     }};
 
     function syncSizingBar() {{
+      const isRisk = state.sizingMode === "risk";
+      document.querySelectorAll("#sizingModeSeg button").forEach(b => {{
+        b.classList.toggle("active", b.dataset.mode === state.sizingMode);
+      }});
+      const rg = document.getElementById("riskGroup");
+      const mg = document.getElementById("marginGroup");
+      if (rg) rg.style.display = isRisk ? "inline-flex" : "none";
+      if (mg) mg.style.display = isRisk ? "none" : "inline-flex";
+
+      const eqIn = document.getElementById("equityInput");
+      if (eqIn && document.activeElement !== eqIn) eqIn.value = state.equityUsd;
+      const rIn = document.getElementById("riskPctInput");
+      if (rIn && document.activeElement !== rIn) rIn.value = state.riskPct;
       const mIn = document.getElementById("marginInput");
-      if (document.activeElement !== mIn) mIn.value = state.simMargin;
+      if (mIn && document.activeElement !== mIn) mIn.value = state.simMargin;
+
       document.getElementById("levSlider").value = state.simLev;
       document.getElementById("levReadout").textContent = state.simLev === 0 ? "Auto" : state.simLev + "x";
       const mBtn = document.getElementById("mobileSizingBtn");
-      if (mBtn) mBtn.textContent = `Margin $${{state.simMargin}} / ${{state.simLev === 0 ? "Auto" : state.simLev + "x"}}`;
+      if (mBtn) {{
+        const levStr = state.simLev === 0 ? "Auto" : state.simLev + "x";
+        mBtn.textContent = isRisk
+          ? `Risk ${{state.riskPct}}% ($${{state.equityUsd}}) / ${{levStr}}`
+          : `Margin $${{state.simMargin}} / ${{levStr}}`;
+      }}
 
+      document.querySelectorAll("#riskPresets button").forEach(b => {{
+        b.classList.toggle("active", Number(b.dataset.r) === Number(state.riskPct));
+      }});
       document.querySelectorAll("#marginPresets button").forEach(b => {{
-        b.classList.toggle("active", Number(b.dataset.m) === state.simMargin);
+        b.classList.toggle("active", Number(b.dataset.m) === Number(state.simMargin));
       }});
       document.querySelectorAll("#levPresets button").forEach(b => {{
-        b.classList.toggle("active", Number(b.dataset.l) === state.simLev);
+        b.classList.toggle("active", Number(b.dataset.l) === Number(state.simLev));
       }});
     }}
 
@@ -1389,14 +1540,16 @@ def generate_html(payload: Dict) -> str:
         const base = s.symbol.replace(/(USDT|USDC)$/, "");
         const selected = sigKey(s) === state.selectedKey;
 
-        const statusCell = sim.isMismatch
+        const statusCell = sim.marginExceedsEquity
+          ? `<div class="neg" style="font-weight:500">NO TRADE</div><div class="cell-sub">Margin &gt; eq</div>`
+          : sim.isMismatch
           ? `<div class="neg" style="font-weight:500">Mismatch</div><div class="cell-sub">Built ${{esc(sim.clsShort)}}</div>`
           : !sim.meetsMinOrder
           ? `<div class="warn" style="font-weight:500">Min $${{sim.minNotional}}</div><div class="cell-sub">${{sim.lev}}x ($${{sim.notional.toFixed(0)}})</div>`
           : sim.status === "safe"
-          ? `<div class="pos" style="font-weight:500">${{sim.lev}}x safe</div><div class="cell-sub">${{Math.min(100, sim.slRiskPct).toFixed(0)}}% margin risk</div>`
+          ? `<div class="pos" style="font-weight:500">${{sim.lev}}x safe</div><div class="cell-sub">${{sim.eqRiskPct.toFixed(1)}}% eq / ${{Math.min(100, sim.slRiskPct).toFixed(0)}}% mrg</div>`
           : sim.status === "tight"
-          ? `<div class="warn" style="font-weight:500">${{sim.lev}}x tight</div><div class="cell-sub">${{Math.min(100, sim.slRiskPct).toFixed(0)}}% margin risk</div>`
+          ? `<div class="warn" style="font-weight:500">${{sim.lev}}x tight</div><div class="cell-sub">${{sim.eqRiskPct.toFixed(1)}}% eq / ${{Math.min(100, sim.slRiskPct).toFixed(0)}}% mrg</div>`
           : `<div class="neg" style="font-weight:500">${{sim.lev}}x liq &lt; SL</div><div class="cell-sub">Reckless</div>`;
 
         return `
@@ -1498,7 +1651,7 @@ def generate_html(payload: Dict) -> str:
           <div class="track-rail"></div>
           <div class="track-risk" style="left:${{Math.min(pE, pS)}}%;width:${{Math.abs(pE - pS)}}%"></div>
           <div class="track-reward" style="left:${{Math.min(pE, pT)}}%;width:${{Math.abs(pE - pT)}}%"></div>
-          <div class="track-mark" style="left:${{pL}}%"><div class="track-lbl top ${{sim.slBeforeLiq ? "warn" : "neg"}}">Liq</div><div class="track-tick" style="background:${{sim.slBeforeLiq ? "var(--warn)" : "var(--neg)"}}"></div></div>
+          <div class="track-mark" style="left:${{pL}}%"><div class="track-lbl top ${{sim.slBeforeLiq ? "warn" : "neg"}}">Est. Liq (Iso)</div><div class="track-tick" style="background:${{sim.slBeforeLiq ? "var(--warn)" : "var(--neg)"}}"></div></div>
           <div class="track-mark" style="left:${{pS}}%"><div class="track-tick" style="background:var(--neg)"></div><div class="track-lbl bot neg">SL</div></div>
           <div class="track-mark" style="left:${{pE}}%"><div class="track-lbl top">Entry</div><div class="track-tick"></div></div>
           <div class="track-mark" style="left:${{pT}}%"><div class="track-tick" style="background:var(--pos)"></div><div class="track-lbl bot pos">TP</div></div>
@@ -1556,6 +1709,12 @@ def generate_html(payload: Dict) -> str:
         const reqs = failedGates.map(g => `${{g.detail}}`).join(" · ");
         notices.push(`<div class="notice caution"><span><strong>WATCHLIST ONLY</strong> (${{confScore}}/100 · Grade ${{esc(confGrade)}}): ${{esc(reqs || "Waiting for remaining gate confirmation")}}</span></div>`);
       }}
+      if (sim.isolatedWarning) {{
+        notices.push(`<div class="notice danger"><span><strong>ISOLATED only (${{sim.lev}}x):</strong> Cross margin dapat menggerus seluruh saldo akun; estimasi Liq di sini mengasumsikan ISOLATED.</span></div>`);
+      }}
+      if (sim.marginExceedsEquity) {{
+        notices.push(`<div class="notice danger"><span><strong>NO TRADE:</strong> Margin dibutuhkan ($${{sim.marginUsed.toFixed(2)}}) melebihi Account equity ($${{sim.equity.toFixed(2)}}).</span></div>`);
+      }}
       if (sim.isMismatch) {{
         notices.push(`<div class="notice danger"><span>This setup was analyzed for <strong>${{esc(sim.clsLabel)}}</strong> (SL ${{sim.slDistPct.toFixed(2)}}%). Do not trade it at ${{sim.lev}}x.</span><button class="btn-flat" type="button" onclick="selectLevClass('${{targetTab}}')">Open ${{targetTabLabel}}</button></div>`);
       }}
@@ -1563,24 +1722,30 @@ def generate_html(payload: Dict) -> str:
         notices.push(`<div class="notice"><span>Place a <strong>Limit ${{isLong ? "buy" : "sell"}}</strong> at ${{fmtPrice(entry)}}${{nowP ? ` (market ${{fmtPrice(nowP)}}, ${{limitDist.toFixed(2)}}% away)` : ""}}</span></div>`);
       }}
       if (!sim.meetsMinOrder) {{
-        notices.push(`<div class="notice caution"><span>Order size $${{sim.notional.toFixed(1)}} is below exchange minimum $${{sim.minNotional}}.</span>${{mp ? `<button class="btn-flat" type="button" onclick="applyMicroPlan()">Use $${{mp.recommended_margin_usd}} @ ${{mp.recommended_leverage}}x</button>` : ""}}</div>`);
+        if (state.sizingMode === "risk") {{
+          notices.push(`<div class="notice caution"><span><strong>WATCHLIST / NO_TRADE live:</strong> size di bawah min notional untuk risk ${{sim.riskPctVal}}% equity ini (notional $${{sim.notional.toFixed(2)}} &lt; minNot $${{sim.minNotional}}; butuh min notional $${{sim.minNotional}} atau equity &ge; $${{sim.minEquityNeeded.toFixed(2)}}). Size/leverage tidak dinaikkan otomatis.</span></div>`);
+        }} else {{
+          notices.push(`<div class="notice caution"><span>Order size $${{sim.notional.toFixed(1)}} is below exchange minimum $${{sim.minNotional}}.</span>${{mp ? `<button class="btn-flat" type="button" onclick="applyMicroPlan()">Use $${{mp.recommended_margin_usd}} @ ${{mp.recommended_leverage}}x</button>` : ""}}</div>`);
+        }}
       }} else if (!sim.slBeforeLiq && !sim.isMismatch) {{
-        notices.push(`<div class="notice danger"><span>Liquidation at ${{fmtPrice(sim.liqPrice)}} occurs before stop loss.</span></div>`);
+        notices.push(`<div class="notice danger"><span>Est. Liq (Isolated) at ${{fmtPrice(sim.liqPrice)}} occurs before stop loss.</span></div>`);
       }}
 
       const tierRows = [5, 10, 20, 50, 100].map(lv => {{
         const ts = computeSim(s, lv, state.simMargin);
-        const st = !ts.meetsMinOrder
+        const st = ts.marginExceedsEquity
+          ? `<span class="neg">Margin &gt; eq</span>`
+          : !ts.meetsMinOrder
           ? `<span class="warn">&lt;$${{ts.minNotional}}</span>`
           : ts.status === "safe" ? `<span class="pos">Safe</span>`
           : ts.status === "tight" ? `<span class="warn">Tight</span>`
           : `<span class="neg">Liq &lt; SL</span>`;
         return `
           <tr class="${{sim.lev === lv ? "active-tier" : ""}}" onclick="setMarginAndLev(state.simMargin, ${{lv}})">
-            <td>${{lv}}x</td>
+            <td>${{lv}}x${{lv >= 20 ? ` <span class="neg" title="ISOLATED only">!</span>` : ""}}</td>
             <td>${{fmtPrice(ts.liqPrice)}}</td>
             <td class="pos">+$${{ts.netTpUsd.toFixed(2)}}</td>
-            <td class="neg">-$${{Math.abs(ts.netSlUsd).toFixed(2)}} (${{Math.min(100, ts.slRiskPct).toFixed(0)}}%)</td>
+            <td class="neg">-$${{Math.abs(ts.netSlUsd).toFixed(2)}} (${{Math.min(100, ts.slRiskPct).toFixed(0)}}% mrg / ${{ts.eqRiskPct.toFixed(1)}}% eq)</td>
             <td>${{st}}</td>
           </tr>
         `;
@@ -1716,7 +1881,7 @@ def generate_html(payload: Dict) -> str:
             ${{nowP > 0 ? `<div class="ledger-row"><span class="k">Live market price</span><span class="v">${{fmtPrice(nowP)}}${{liveMovePct !== null && !isLimit ? ` <span class="${{liveMovePct >= 0 ? "pos" : "neg"}}">(${{liveMovePct >= 0 ? "+" : ""}}${{liveMovePct.toFixed(2)}}%)</span>` : ""}}</span></div>` : ""}}
             <div class="ledger-row"><span class="k">${{isLimit ? "Limit entry" : "Entry price"}}</span><span class="v">${{fmtPrice(entry)}}${{plan?.entry_range ? ` <span class="faint">(${{fmtPrice(plan.entry_range[0])}}–${{fmtPrice(plan.entry_range[1])}})</span>` : ""}}</span></div>
             <div class="ledger-row"><span class="k">Stop loss (Invalidation)</span><span class="v neg">${{fmtPrice(sl)}} (-${{sim.slDistPct.toFixed(2)}}%)</span></div>
-            <div class="ledger-row"><span class="k">TP1 (0.95R partial + BE)</span><span class="v warn">${{fmtPrice(plan?.tp1 || bePrice)}} (+${{Number(plan?.tp1_pct ?? (sim.slDistPct * 0.95)).toFixed(2)}}%)</span></div>
+            <div class="ledger-row"><span class="k">TP1 (partial 40–50%, BE after candle close)</span><span class="v warn">${{fmtPrice(plan?.tp1 || bePrice)}} (+${{Number(plan?.tp1_pct ?? (sim.slDistPct * 0.95)).toFixed(2)}}%)</span></div>
             <div class="ledger-row"><span class="k">TP2 (Full target)</span><span class="v pos">${{fmtPrice(s.take_profit)}} (+${{sim.tpDistPct.toFixed(2)}}%)</span></div>
             <div class="ledger-row"><span class="k">Est. fee + slippage</span><span class="v">${{Number(plan?.fee_round_trip_pct ?? sim.feeRtPct).toFixed(2)}}% + ${{Number(plan?.slippage_est_pct ?? 0.03).toFixed(2)}}% (spread ${{Number(plan?.spread_pct ?? meta.spread_pct ?? 0).toFixed(3)}}%)</span></div>
           </div>
@@ -1727,24 +1892,26 @@ def generate_html(payload: Dict) -> str:
 
         <div>
           <div class="sec-head">
-            <span>Position sizing (${{esc(sim.clsShort)}})</span>
-            <span class="tnum">$${{state.simMargin}} at ${{sim.lev}}x (max safe ${{sim.maxSafe}}x)</span>
+            <span>Position sizing (${{state.sizingMode === "risk" ? `Risk ${{sim.riskPctVal}}% of $${{sim.equity}}` : `Margin $${{sim.marginUsed.toFixed(2)}}`}}) <span class="tag-outline">ISOLATED only</span></span>
+            <span class="tnum">${{sim.lev}}x · Safe lev (2× SL): ${{sim.safeLev2x}}x</span>
           </div>
           <div class="ledger tnum">
-            <div class="ledger-row"><span class="k">Order size / est. fee</span><span class="v">$${{sim.notional.toFixed(1)}} / $${{sim.feeUsd.toFixed(3)}} (${{sim.feeRtPct.toFixed(2)}}%)</span></div>
-            <div class="ledger-row"><span class="k">Liquidation price</span><span class="v ${{sim.slBeforeLiq ? "" : "neg"}}">${{fmtPrice(sim.liqPrice)}} (${{sim.bufPct >= 0 ? "+" : ""}}${{sim.bufPct.toFixed(1)}}% past SL)</span></div>
-            <div class="ledger-row"><span class="k">Net profit at TP</span><span class="v pos">${{sim.netTpUsd >= 0 ? "+" : ""}}$${{sim.netTpUsd.toFixed(2)}} (+${{sim.tpRoiPct.toFixed(0)}}% ROI)</span></div>
-            <div class="ledger-row"><span class="k">Net loss at SL</span><span class="v neg">-$${{Math.abs(sim.netSlUsd).toFixed(2)}} (${{Math.min(100, sim.slRiskPct).toFixed(0)}}% of margin)</span></div>
+            <div class="ledger-row"><span class="k">Notional / Qty (stepSize ${{sim.stepSize || "auto"}})</span><span class="v">$${{sim.notional.toFixed(2)}} / ${{sim.qty > 0 ? sim.qty.toFixed(sim.qty < 1 ? 6 : 3) : "0"}} (min $${{sim.minNotional}})</span></div>
+            <div class="ledger-row"><span class="k">Margin required / est. cost</span><span class="v">$${{sim.marginUsed.toFixed(2)}} / $${{sim.totalCostUsd.toFixed(4)}} (${{(sim.feeRtPct + sim.slipPct).toFixed(2)}}%)</span></div>
+            <div class="ledger-row"><span class="k">Est. Liq (Isolated)</span><span class="v ${{sim.slBeforeLiq ? "" : "neg"}}">${{fmtPrice(sim.liqPrice)}} (${{sim.bufPct >= 0 ? "+" : ""}}${{sim.bufPct.toFixed(1)}}% past SL)</span></div>
+            <div class="ledger-row"><span class="k">Risk % margin / Risk % account equity</span><span class="v neg">${{Math.min(100, sim.slRiskPct).toFixed(1)}}% margin &middot; ${{sim.eqRiskPct.toFixed(2)}}% account equity</span></div>
+            <div class="ledger-row"><span class="k">Net profit at TP2</span><span class="v pos">${{sim.netTpUsd >= 0 ? "+" : ""}}$${{sim.netTpUsd.toFixed(2)}} (+${{sim.tpRoiPct.toFixed(0)}}% ROI)</span></div>
+            <div class="ledger-row"><span class="k">Net loss at SL</span><span class="v neg">-$${{Math.abs(sim.netSlUsd).toFixed(2)}}</span></div>
           </div>
         </div>
 
         <div>
           <div class="sec-head">
-            <span>Leverage comparison</span>
-            <span>Click row to simulate</span>
+            <span>Leverage comparison <span class="tag-outline">ISOLATED only</span></span>
+            <span>Risk % margin vs Risk % account equity</span>
           </div>
           <table class="mini-table tnum">
-            <thead><tr><th>Lev</th><th>Liq</th><th>Net TP</th><th>Net SL</th><th>Check</th></tr></thead>
+            <thead><tr><th>Lev</th><th>Est. Liq (Isolated)</th><th>Net TP</th><th>Net SL (Mrg / Eq %)</th><th>Check</th></tr></thead>
             <tbody>${{tierRows}}</tbody>
           </table>
         </div>
@@ -1787,6 +1954,12 @@ def generate_html(payload: Dict) -> str:
       document.body.classList.remove("sheet-open");
     }}
 
+    window.setSizingMode = function(mode) {{
+      state.sizingMode = mode === "margin" ? "margin" : "risk";
+      syncSizingBar();
+      renderList();
+    }};
+
     window.setMarginAndLev = function(margin, lev) {{
       state.simMargin = Math.max(1, Math.min(1000000, Number(margin) || 5));
       state.simLev = Math.max(0, Math.min(100, Number(lev) || 0));
@@ -1810,6 +1983,7 @@ def generate_html(payload: Dict) -> str:
       const s = visibleSignals.find(r => sigKey(r) === state.selectedKey);
       const mp = s?.metadata?.futures?.micro_plan;
       if (!mp) return;
+      state.sizingMode = "margin";
       setMarginAndLev(mp.recommended_margin_usd, mp.recommended_leverage);
       toast(`Applied $${{mp.recommended_margin_usd}} at ${{mp.recommended_leverage}}x`);
     }};
@@ -1897,12 +2071,14 @@ def generate_html(payload: Dict) -> str:
       const closed = Number(s.total_closed ?? 0);
       const wins = Number(s.wins ?? 0);
       const bes = Number(s.breakevens ?? 0);
+      const timeExits = Number(s.time_exits ?? 0);
       const losses = Number(s.losses ?? 0) + Number(s.liquidations ?? 0);
       const openN = Number(s.open_count ?? 0);
       const pendN = Number(s.pending_count ?? 0);
       const wr = Number(s.win_rate_pct ?? 0);
       const nonLoss = Number(s.non_loss_rate_pct ?? 0);
       const maxDd = Number(s.max_drawdown_pct ?? 0);
+      const maxDdR = Number(s.max_drawdown_r ?? 0);
 
       document.getElementById("histSummaryStrip").innerHTML = `
         <div class="stat-cell">
@@ -1911,39 +2087,115 @@ def generate_html(payload: Dict) -> str:
           <div class="stat-s">${{retPct >= 0 ? "+" : ""}}${{retPct.toFixed(1)}}% net (${{Number(s.margin_fraction_pct ?? 15).toFixed(0)}}% compounding)</div>
         </div>
         <div class="stat-cell">
-          <div class="stat-k">Forward win rate</div>
+          <div class="stat-k">Forward win rate (excl. TIME_EXIT)</div>
           <div class="stat-v">${{closed ? wr.toFixed(1) + "%" : "—"}}</div>
           <div class="stat-s">${{closed ? nonLoss.toFixed(1) + "% non-loss (Win+BE)" : "Waiting for first close"}}</div>
         </div>
         <div class="stat-cell">
           <div class="stat-k">Graded outcomes</div>
-          <div class="stat-v">${{wins}}W / ${{bes}}BE / ${{losses}}L</div>
-          <div class="stat-s">${{openN}} open, ${{pendN}} pending limit</div>
+          <div class="stat-v">${{wins}}W / ${{bes}}BE / ${{timeExits}}TE / ${{losses}}L</div>
+          <div class="stat-s">${{openN}} open, ${{pendN}} pending</div>
         </div>
         <div class="stat-cell">
           <div class="stat-k">Max drawdown</div>
-          <div class="stat-v ${{maxDd > 0 ? "neg" : ""}}">-${{maxDd.toFixed(1)}}%</div>
+          <div class="stat-v ${{maxDd > 0 ? "neg" : ""}}">-${{maxDd.toFixed(1)}}% (${{maxDdR.toFixed(2)}}R)</div>
           <div class="stat-s">${{histRecords.length}} total logged</div>
         </div>
       `;
 
+      // Out-of-Sample Live Paper Track Record panel (strictly CLOSED / TIME_EXIT VALID_SETUP trades)
+      const tr = s.track_record || {{ overall: {{ n: closed, win_rate_pct: wr, profit_factor: Number(s.profit_factor || 0), expectancy_usd: Number(s.expectancy_usd || 0), expectancy_r: Number(s.expectancy_r || 0), max_drawdown_pct: maxDd, max_drawdown_r: maxDdR, outcomes: {{ tp2: wins, tp1_be: bes, sl: Number(s.losses || 0), liq: Number(s.liquidations || 0), time_exit: timeExits }}, sample_sufficient: closed >= 30, sample_warning: closed < 30 ? `Sampel live belum cukup (${{closed}}/30) — bukan bukti edge` : "" }}, by_strategy: {{}}, by_class: {{}} }};
+      const ov = tr.overall || {{}};
+      const ovN = Number(ov.n || 0);
+      const trBadge = document.getElementById("trSampleBadge");
+      if (trBadge) {{
+        trBadge.innerHTML = ovN < 30
+          ? `<span class="tag-outline tag-warn">${{esc(ov.sample_warning || `Sampel live belum cukup (${{ovN}}/30) — bukan bukti edge`)}}</span>`
+          : `<span class="tag-outline pos" style="border-color:var(--pos)">Sample OK (${{ovN}} closed)</span>`;
+      }}
+      const ovOut = ov.outcomes || {{}};
+      const trStrip = document.getElementById("trOverallStrip");
+      if (trStrip) {{
+        trStrip.innerHTML = `
+          <div class="stat-cell">
+            <div class="stat-k">Closed trades (n)</div>
+            <div class="stat-v">${{ovN}}</div>
+            <div class="stat-s">Valid Setup only (excl. Pending/Cancel)</div>
+          </div>
+          <div class="stat-cell">
+            <div class="stat-k">Net PF / WR %</div>
+            <div class="stat-v">${{ovN ? Number(ov.profit_factor || 0).toFixed(2) : "—"}} / ${{ovN ? Number(ov.win_rate_pct || 0).toFixed(1) + "%" : "—"}}</div>
+            <div class="stat-s">Net PnL after fee + slippage</div>
+          </div>
+          <div class="stat-cell">
+            <div class="stat-k">Expectancy ($ / R)</div>
+            <div class="stat-v ${{Number(ov.expectancy_usd || 0) >= 0 ? "pos" : "neg"}}">${{ovN ? `${{Number(ov.expectancy_usd || 0) >= 0 ? "+" : ""}}$${{Number(ov.expectancy_usd || 0).toFixed(2)}} (${{Number(ov.expectancy_r || 0) >= 0 ? "+" : ""}}${{Number(ov.expectancy_r || 0).toFixed(2)}}R)` : "—"}}</div>
+            <div class="stat-s">Max DD -${{Number(ov.max_drawdown_pct || 0).toFixed(1)}}% / ${{Number(ov.max_drawdown_r || 0).toFixed(2)}}R</div>
+          </div>
+          <div class="stat-cell">
+            <div class="stat-k">Outcome breakdown</div>
+            <div class="stat-v" style="font-size:1rem">TP2:${{ovOut.tp2 || 0}} · BE:${{ovOut.tp1_be || 0}} · SL:${{(ovOut.sl || 0) + (ovOut.liq || 0)}} · TE:${{ovOut.time_exit || 0}}</div>
+            <div class="stat-s">TP1 reached: ${{ovOut.tp1_reached || 0}}</div>
+          </div>
+        `;
+      }}
+
+      function renderTrRows(tbodyId, groupMap, labelFn) {{
+        const el = document.getElementById(tbodyId);
+        if (!el) return;
+        const entries = Object.entries(groupMap || {{}});
+        if (!entries.length) {{
+          el.innerHTML = `<tr><td colspan="8" class="empty-state" style="padding:18px">No closed VALID_SETUP paper trades recorded yet.</td></tr>`;
+          return;
+        }}
+        el.innerHTML = entries.map(([k, g]) => {{
+          const o = g.outcomes || {{}};
+          const n = Number(g.n || 0);
+          const badge = n < 30
+            ? `<span class="tag-outline tag-warn">Sampel live belum cukup (${{n}}/30)</span>`
+            : `<span class="tag-outline pos" style="border-color:var(--pos)">n=${{n}}</span>`;
+          return `
+            <tr class="tnum">
+              <td style="font-weight:500">${{esc(labelFn(k))}}</td>
+              <td class="num">${{n}}</td>
+              <td class="num">${{Number(g.win_rate_pct || 0).toFixed(1)}}%</td>
+              <td class="num" style="font-weight:600">${{Number(g.profit_factor || 0).toFixed(2)}}</td>
+              <td class="num ${{Number(g.expectancy_usd || 0) >= 0 ? "pos" : "neg"}}">${{Number(g.expectancy_usd || 0) >= 0 ? "+" : ""}}$${{Number(g.expectancy_usd || 0).toFixed(2)}} (${{Number(g.expectancy_r || 0) >= 0 ? "+" : ""}}${{Number(g.expectancy_r || 0).toFixed(2)}}R)</td>
+              <td class="num neg">-${{Number(g.max_drawdown_pct || 0).toFixed(1)}}% (${{Number(g.max_drawdown_r || 0).toFixed(2)}}R)</td>
+              <td>${{o.tp2 || 0}} / ${{o.tp1_be || 0}} / ${{(o.sl || 0) + (o.liq || 0)}} / ${{o.time_exit || 0}}</td>
+              <td>${{badge}}</td>
+            </tr>
+          `;
+        }}).join("");
+      }}
+      renderTrRows("trStrategyTbody", tr.by_strategy, fmtStrat);
+      renderTrRows("trClassTbody", tr.by_class, k => (CLASS_META[k]?.label || k));
+
+      const CLOSED_ST = ["WIN", "BE", "LOSS", "LIQ", "TIME_EXIT"];
+      const PENDING_ST = ["PENDING", "PENDING_LIMIT"];
+      const CANCELLED_ST = ["CANCELLED_SL_BEFORE_FILL", "CANCELLED_TP_BEFORE_FILL", "EXPIRED_NO_FILL", "EXPIRED"];
+
       const filtered = histRecords.filter(r => {{
         if (state.histClass !== "all" && r.leverage_class !== state.histClass) return false;
         const st = r.status || "OPEN";
-        if (state.histStatus === "active" && !["OPEN", "PENDING_LIMIT"].includes(st)) return false;
-        if (state.histStatus === "closed" && !["WIN", "BE", "LOSS", "LIQ"].includes(st)) return false;
+        if (state.histStatus === "active" && !["OPEN", ...PENDING_ST].includes(st)) return false;
+        if (state.histStatus === "closed" && !CLOSED_ST.includes(st)) return false;
         if (state.histStatus === "LOSS" && !["LOSS", "LIQ"].includes(st)) return false;
-        if (["WIN", "BE", "EXPIRED"].includes(state.histStatus) && st !== state.histStatus) return false;
+        if (state.histStatus === "CANCELLED" && !CANCELLED_ST.includes(st)) return false;
+        if (["WIN", "BE", "TIME_EXIT"].includes(state.histStatus) && st !== state.histStatus) return false;
         return true;
       }});
 
       const fmtStatus = st => {{
         if (st === "WIN") return `<span class="pos" style="font-weight:600">WIN</span>`;
         if (st === "BE") return `<span class="warn" style="font-weight:600">BE</span>`;
+        if (st === "TIME_EXIT") return `<span class="muted" style="font-weight:600">TIME EXIT</span>`;
         if (st === "LOSS") return `<span class="neg" style="font-weight:600">LOSS</span>`;
         if (st === "LIQ") return `<span class="neg" style="font-weight:600">LIQ</span>`;
         if (st === "OPEN") return `<span style="font-weight:600">OPEN</span>`;
-        if (st === "PENDING_LIMIT") return `<span class="muted">PENDING</span>`;
+        if (st === "PENDING" || st === "PENDING_LIMIT") return `<span class="muted">PENDING</span>`;
+        if (st === "CANCELLED_SL_BEFORE_FILL") return `<span class="faint">CANCEL SL</span>`;
+        if (st === "CANCELLED_TP_BEFORE_FILL") return `<span class="faint">CANCEL TP</span>`;
         return `<span class="faint">EXPIRED</span>`;
       }};
 
@@ -1962,34 +2214,38 @@ def generate_html(payload: Dict) -> str:
 
       function liveMetricsFor(r) {{
         const isLong = r.direction === "long";
-        const isClosed = ["WIN", "BE", "LOSS", "LIQ"].includes(r.status);
+        const isClosed = CLOSED_ST.includes(r.status);
+        const isPending = PENDING_ST.includes(r.status);
+        const isCancelled = CANCELLED_ST.includes(r.status);
         const entry = Number(r.entry_price || 0);
         const sl = Number(r.stop_loss || 0);
         const tp = Number(r.take_profit || 0);
-        const beTrig = Number(r.be_trigger_price || 0);
+        const beTrig = Number(r.tp1_price || r.be_trigger_price || 0);
         const lev = Math.max(1, Number(r.native_leverage || 5));
         const feePct = Number(r.fee_round_trip_pct || 0.09);
-        const liveP = !isClosed && livePrices[r.symbol] ? Number(livePrices[r.symbol]) : null;
+        const slipPct = Number(r.slippage_pct ?? r.analysis?.slippage_pct ?? r.analysis?.slippage_est_pct ?? 0.03);
+        const costPct = feePct + slipPct;
+        const liveP = (!isClosed && !isCancelled) && livePrices[r.symbol] ? Number(livePrices[r.symbol]) : null;
         const exitOrNow = isClosed ? r.exit_price : (liveP || r.last_price);
 
         let roe = isClosed ? Number(r.realized_lev_roe_pct || 0) : Number(r.unrealized_lev_roe_pct || 0);
-        let pnlUsd = isClosed ? Number(r.paper_pnl_usd || 0) : null;
+        let pnlUsd = isClosed ? Number(r.paper_pnl_usd || 0) : (isCancelled ? 0 : null);
         let liveHint = "";
 
-        if (!isClosed && liveP && entry > 0) {{
+        if (!isClosed && !isCancelled && liveP && entry > 0) {{
           if (r.status === "OPEN") {{
             const spotPct = (isLong ? (liveP - entry) : (entry - liveP)) / entry * 100.0;
-            roe = Math.max(-100.0, (spotPct - feePct) * lev);
+            roe = Math.max(-100.0, (spotPct - costPct) * lev);
             pnlUsd = Math.max(-estMargin, estMargin * (roe / 100.0));
             if ((isLong && liveP >= tp) || (!isLong && liveP <= tp)) liveHint = "TP zone";
             else if ((isLong && liveP <= sl) || (!isLong && liveP >= sl)) liveHint = "SL zone";
-            else if (!r.be_armed && beTrig > 0 && ((isLong && liveP >= beTrig) || (!isLong && liveP <= beTrig))) liveHint = "BE zone";
-          }} else if (r.status === "PENDING_LIMIT") {{
+            else if (!r.be_armed && beTrig > 0 && ((isLong && liveP >= beTrig) || (!isLong && liveP <= beTrig))) liveHint = "TP1 zone";
+          }} else if (isPending) {{
             const dist = Math.abs(entry - liveP) / liveP * 100.0;
             liveHint = dist <= 0.15 ? "Near fill" : `${{dist.toFixed(2)}}% away`;
           }}
         }}
-        return {{ isLong, isClosed, exitOrNow, roe, pnlUsd, liveHint, isLive: Boolean(liveP) }};
+        return {{ isLong, isClosed, isPending, isCancelled, exitOrNow, roe, pnlUsd, liveHint, isLive: Boolean(liveP) }};
       }}
 
       visibleHistRecords = filtered;
@@ -2003,9 +2259,9 @@ def generate_html(payload: Dict) -> str:
           : r.status === "OPEN"
           ? `<span class="faint">live</span>`
           : `<span class="faint">—</span>`;
-        const roeCell = r.status === "PENDING_LIMIT"
+        const roeCell = m.isPending
           ? `<span class="faint">${{esc(m.liveHint || "waiting")}}</span>`
-          : r.status === "EXPIRED"
+          : m.isCancelled
           ? `<span class="faint">—</span>`
           : `<span class="${{m.roe >= 0 ? "pos" : "neg"}}">${{m.roe >= 0 ? "+" : ""}}${{m.roe.toFixed(1)}}%</span>`;
 
@@ -2058,7 +2314,7 @@ def generate_html(payload: Dict) -> str:
               </div>
               <div class="m-row-r tnum">
                 <div style="font-size:.86rem">${{fmtStatus(r.status)}}</div>
-                <div class="${{r.status === "PENDING_LIMIT" || r.status === "EXPIRED" ? "faint" : (m.roe >= 0 ? "pos" : "neg")}}" style="font-size:.82rem;font-weight:500;margin-top:2px">
+                <div class="${{m.isPending || m.isCancelled ? "faint" : (m.roe >= 0 ? "pos" : "neg")}}" style="font-size:.82rem;font-weight:500;margin-top:2px">
                   ${{esc(subR)}}
                 </div>
                 <div class="faint" style="font-size:.73rem;margin-top:1px">${{fmtShortTime(r.closed_at || r.created_at)}}</div>
@@ -2094,7 +2350,7 @@ def generate_html(payload: Dict) -> str:
       const padSpan = span * 1.16;
       const pos = p => Math.max(4, Math.min(96, ((p - padMin) / padSpan) * 100));
       const pE = pos(entry), pS = pos(sl), pT = pos(tp), pC = pos(cur);
-      const isClosed = ["WIN", "BE", "LOSS", "LIQ"].includes(r.status);
+      const isClosed = ["WIN", "BE", "LOSS", "LIQ", "TIME_EXIT"].includes(r.status);
       return `
         <div class="track-wrap tnum">
           <div class="track-rail"></div>
@@ -2112,14 +2368,16 @@ def generate_html(payload: Dict) -> str:
       const r = histRecords.find(x => x.id === rid);
       if (!r) return;
       const isLong = r.direction === "long";
-      const isClosed = ["WIN", "BE", "LOSS", "LIQ"].includes(r.status);
-      const liveP = !isClosed && livePrices[r.symbol] ? Number(livePrices[r.symbol]) : null;
+      const isClosed = ["WIN", "BE", "LOSS", "LIQ", "TIME_EXIT"].includes(r.status);
+      const isNonTrade = ["PENDING", "PENDING_LIMIT", "EXPIRED", "EXPIRED_NO_FILL", "CANCELLED_SL_BEFORE_FILL", "CANCELLED_TP_BEFORE_FILL"].includes(r.status);
+      const liveP = !isClosed && !isNonTrade && livePrices[r.symbol] ? Number(livePrices[r.symbol]) : null;
       const exitOrNow = isClosed ? r.exit_price : (liveP || r.last_price);
       const entry = Number(r.entry_price || 0);
       const sl = Number(r.stop_loss || 0);
       const tp = Number(r.take_profit || 0);
       const lev = Math.max(1, Number(r.native_leverage || 5));
       const feePct = Number(r.fee_round_trip_pct || 0.09);
+      const slipPct = Number(r.slippage_pct ?? r.analysis?.slippage_pct ?? r.analysis?.slippage_est_pct ?? 0.03);
       const slDist = entry > 0 ? Math.abs(entry - sl) / entry * 100 : 0;
       const tpDist = entry > 0 ? Math.abs(tp - entry) / entry * 100 : 0;
 
@@ -2127,7 +2385,7 @@ def generate_html(payload: Dict) -> str:
       let spotPct = isClosed ? Number(r.realized_spot_pct || 0) : Number(r.unrealized_spot_pct || 0);
       if (!isClosed && liveP && entry > 0 && r.status === "OPEN") {{
         spotPct = (isLong ? (liveP - entry) : (entry - liveP)) / entry * 100;
-        roe = Math.max(-100, (spotPct - feePct) * lev);
+        roe = Math.max(-100, (spotPct - feePct - slipPct) * lev);
       }}
       const pnlUsd = isClosed ? Number(r.paper_pnl_usd || 0) : null;
 
@@ -2137,18 +2395,24 @@ def generate_html(payload: Dict) -> str:
         `https://www.tradingview.com/chart/?symbol=BINANCE:${{encodeURIComponent(r.symbol)}}&interval=${{tf === "5m" ? "5" : tf === "15m" ? "15" : "60"}}`;
 
       const fallbackSummary = r.status === "WIN"
-        ? `Hit Take Profit at ${{fmtPrice(r.exit_price)}} (${{spotPct >= 0 ? "+" : ""}}${{spotPct.toFixed(2)}}% spot, ${{roe >= 0 ? "+" : ""}}${{roe.toFixed(1)}}% ROE at ${{lev}}x).`
+        ? `Hit Take Profit at ${{fmtPrice(r.exit_price)}} (${{spotPct >= 0 ? "+" : ""}}${{spotPct.toFixed(2)}}% spot, ${{roe >= 0 ? "+" : ""}}${{roe.toFixed(1)}}% net ROE at ${{lev}}x).`
         : r.status === "BE"
-        ? `Armed breakeven lock after moving past 0.95R, then closed near entry (${{spotPct >= 0 ? "+" : ""}}${{spotPct.toFixed(2)}}% spot).`
+        ? `Armed breakeven lock after candle closed past TP1, then closed near entry (${{spotPct >= 0 ? "+" : ""}}${{spotPct.toFixed(2)}}% spot).`
+        : r.status === "TIME_EXIT"
+        ? `Time-stop reached before TP1; exited at ${{fmtPrice(r.exit_price)}} (${{spotPct >= 0 ? "+" : ""}}${{spotPct.toFixed(2)}}% spot, ${{roe >= 0 ? "+" : ""}}${{roe.toFixed(1)}}% net ROE).`
         : r.status === "LOSS"
-        ? `Stopped out at ${{fmtPrice(r.exit_price)}} (-${{Math.abs(spotPct).toFixed(2)}}% spot, ${{roe.toFixed(1)}}% ROE at ${{lev}}x).`
+        ? `Stopped out at ${{fmtPrice(r.exit_price)}} (-${{Math.abs(spotPct).toFixed(2)}}% spot, ${{roe.toFixed(1)}}% net ROE at ${{lev}}x).`
         : r.status === "LIQ"
         ? `Liquidated at ${{fmtPrice(r.exit_price)}} before stop loss.`
-        : r.status === "EXPIRED"
-        ? `Limit order at ${{fmtPrice(entry)}} was not filled before expiry.`
-        : r.status === "PENDING_LIMIT"
-        ? `Waiting for market price to reach Limit entry at ${{fmtPrice(entry)}}.`
-        : `Position currently OPEN at ${{lev}}x (live ${{roe >= 0 ? "+" : ""}}${{roe.toFixed(1)}}% ROE).`;
+        : r.status === "CANCELLED_SL_BEFORE_FILL"
+        ? `Cancelled: price hit SL before entry_range was filled (PnL $0, excluded from WR/PF).`
+        : r.status === "CANCELLED_TP_BEFORE_FILL"
+        ? `Cancelled: price reached TP1 before entry_range was filled (PnL $0, excluded from WR/PF).`
+        : (r.status === "EXPIRED" || r.status === "EXPIRED_NO_FILL")
+        ? `Entry zone expired unfilled (PnL $0, excluded from WR/PF).`
+        : (r.status === "PENDING" || r.status === "PENDING_LIMIT")
+        ? `Pending: waiting for price to touch entry zone ${{fmtPrice(entry)}}.`
+        : `Position currently OPEN at ${{lev}}x (live ${{roe >= 0 ? "+" : ""}}${{roe.toFixed(1)}}% net ROE).`;
 
       const summaryText = r.outcome_summary || fallbackSummary;
       const noticeCls = r.status === "LOSS" || r.status === "LIQ" ? "danger" : r.status === "BE" ? "caution" : "";
@@ -2210,7 +2474,7 @@ def generate_html(payload: Dict) -> str:
           </div>
           <div style="text-align:right" class="tnum">
             <div style="font-size:.95rem;font-weight:600" class="${{r.status === "WIN" ? "pos" : r.status === "LOSS" || r.status === "LIQ" ? "neg" : r.status === "BE" ? "warn" : ""}}">${{esc(r.status)}}</div>
-            ${{r.status !== "PENDING_LIMIT" && r.status !== "EXPIRED" ? `<div class="${{roe >= 0 ? "pos" : "neg"}}" style="font-size:.84rem;font-weight:500">${{roe >= 0 ? "+" : ""}}${{roe.toFixed(1)}}% ROE</div>` : ""}}
+            ${{!isNonTrade ? `<div class="${{roe >= 0 ? "pos" : "neg"}}" style="font-size:.84rem;font-weight:500">${{roe >= 0 ? "+" : ""}}${{roe.toFixed(1)}}% ROE</div>` : ""}}
           </div>
         </div>
 
@@ -2226,9 +2490,9 @@ def generate_html(payload: Dict) -> str:
             <div class="ledger-row"><span class="k">${{r.entry_type === "limit" ? "Limit entry" : "Entry price"}}</span><span class="v">${{fmtPrice(entry)}}</span></div>
             <div class="ledger-row"><span class="k">${{isClosed ? "Exit price" : "Current price"}}</span><span class="v">${{exitOrNow ? fmtPrice(exitOrNow) : "—"}}</span></div>
             <div class="ledger-row"><span class="k">Stop loss</span><span class="v neg">${{fmtPrice(sl)}} (-${{slDist.toFixed(2)}}%)</span></div>
-            <div class="ledger-row"><span class="k">Breakeven trigger (0.95R)</span><span class="v warn">${{r.be_trigger_price ? fmtPrice(r.be_trigger_price) : "—"}} ${{r.be_armed ? "(Armed)" : ""}}</span></div>
-            <div class="ledger-row"><span class="k">Take profit</span><span class="v pos">${{fmtPrice(tp)}} (+${{tpDist.toFixed(2)}}%)</span></div>
-            <div class="ledger-row"><span class="k">Liquidation price</span><span class="v">${{fmtPrice(r.liq_price)}}</span></div>
+            <div class="ledger-row"><span class="k">TP1 (partial 40–50%, BE after candle close)</span><span class="v warn">${{r.tp1_price || r.be_trigger_price ? fmtPrice(r.tp1_price || r.be_trigger_price) : "—"}} ${{r.be_armed ? "(BE Armed)" : ""}}</span></div>
+            <div class="ledger-row"><span class="k">Take profit (TP2)</span><span class="v pos">${{fmtPrice(tp)}} (+${{tpDist.toFixed(2)}}%)</span></div>
+            <div class="ledger-row"><span class="k">Est. Liq (Isolated) <span class="tag-outline">ISOLATED only</span></span><span class="v">${{fmtPrice(r.liq_price)}}</span></div>
           </div>
         </div>
 
@@ -2238,9 +2502,9 @@ def generate_html(payload: Dict) -> str:
             <div class="ledger-row"><span class="k">Peak profit (MFE)</span><span class="v pos">+${{mfePct.toFixed(2)}}% (${{mfeR.toFixed(2)}}R)</span></div>
             <div class="ledger-row"><span class="k">Max drawdown (MAE)</span><span class="v neg">-${{maePct.toFixed(2)}}%</span></div>
             <div class="ledger-row"><span class="k">Paper margin</span><span class="v">${{r.paper_margin_usd != null ? "$" + Number(r.paper_margin_usd).toFixed(2) : `${{Number(histData.summary?.margin_fraction_pct ?? 15).toFixed(0)}}% eq`}}</span></div>
-            <div class="ledger-row"><span class="k">Paper PnL</span><span class="v ${{pnlUsd !== null ? (pnlUsd >= 0 ? "pos" : "neg") : ""}}">${{pnlUsd !== null ? `${{pnlUsd >= 0 ? "+" : ""}}$${{pnlUsd.toFixed(2)}}` : "Open"}}</span></div>
+            <div class="ledger-row"><span class="k">Paper PnL / R</span><span class="v ${{pnlUsd !== null ? (pnlUsd >= 0 ? "pos" : "neg") : ""}}">${{pnlUsd !== null ? `${{pnlUsd >= 0 ? "+" : ""}}$${{pnlUsd.toFixed(2)}}${{r.paper_r_multiple != null ? " (" + (Number(r.paper_r_multiple) >= 0 ? "+" : "") + Number(r.paper_r_multiple).toFixed(2) + "R)" : ""}}` : isNonTrade ? "$0.00" : "Open"}}</span></div>
             <div class="ledger-row"><span class="k">Balance after</span><span class="v">${{r.paper_balance_after != null ? "$" + Number(r.paper_balance_after).toFixed(2) : "—"}}</span></div>
-            <div class="ledger-row"><span class="k">Fee modeled</span><span class="v">${{feePct.toFixed(2)}}% RT</span></div>
+            <div class="ledger-row"><span class="k">Fee + slippage</span><span class="v">${{feePct.toFixed(2)}}% + ${{slipPct.toFixed(2)}}% RT</span></div>
             <div class="ledger-row"><span class="k">Opened (UTC)</span><span class="v">${{r.created_at ? String(r.created_at).slice(5, 16).replace("T", " ") : "—"}}</span></div>
             <div class="ledger-row"><span class="k">Closed (UTC)</span><span class="v">${{r.closed_at ? String(r.closed_at).slice(5, 16).replace("T", " ") : "Active"}}</span></div>
           </div>
@@ -2433,6 +2697,32 @@ def generate_html(payload: Dict) -> str:
     document.querySelectorAll("#levClassStrip .lev-tab").forEach(tab => {{
       tab.addEventListener("click", () => selectLevClass(tab.dataset.cls));
     }});
+    document.querySelectorAll("#sizingModeSeg button").forEach(b => {{
+      b.addEventListener("click", () => window.setSizingMode(b.dataset.mode));
+    }});
+    document.getElementById("equityInput").addEventListener("input", e => {{
+      const val = Number(e.target.value);
+      if (Number.isFinite(val) && val > 0) {{
+        state.equityUsd = Math.max(1, Math.min(10000000, val));
+        syncSizingBar();
+        renderList();
+      }}
+    }});
+    document.querySelectorAll("#riskPresets button").forEach(b => {{
+      b.addEventListener("click", () => {{
+        state.riskPct = Number(b.dataset.r) || 2;
+        syncSizingBar();
+        renderList();
+      }});
+    }});
+    document.getElementById("riskPctInput").addEventListener("input", e => {{
+      const val = Number(e.target.value);
+      if (Number.isFinite(val) && val > 0) {{
+        state.riskPct = Math.max(0.1, Math.min(50, val));
+        syncSizingBar();
+        renderList();
+      }}
+    }});
     document.querySelectorAll("#marginPresets button").forEach(b => {{
       b.addEventListener("click", () => setMarginAndLev(Number(b.dataset.m), state.simLev));
     }});
@@ -2567,7 +2857,7 @@ def generate_html(payload: Dict) -> str:
       if (liveFetchBusy || document.hidden) return;
       const symSet = new Set(["BTCUSDT"]);
       histRecords.forEach(r => {{
-        if ((r.status === "OPEN" || r.status === "PENDING_LIMIT") && r.symbol) symSet.add(r.symbol);
+        if ((r.status === "OPEN" || r.status === "PENDING" || r.status === "PENDING_LIMIT") && r.symbol) symSet.add(r.symbol);
       }});
       cryptoSignals.forEach(s => {{
         if (s.symbol) symSet.add(s.symbol);

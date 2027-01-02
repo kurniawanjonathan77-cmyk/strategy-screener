@@ -3,6 +3,7 @@
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import math
 from typing import Dict, List, Optional, Set, Tuple
 
 import aiohttp
@@ -26,6 +27,9 @@ class MarketData:
     bid_price: float = 0.0
     ask_price: float = 0.0
     spread_pct: float = 0.0
+    min_notional: float = 0.0
+    step_size: float = 0.0
+    tick_size: float = 0.0
 
 
 @dataclass
@@ -44,6 +48,9 @@ class SymbolInfo:
     bid_price: float = 0.0
     ask_price: float = 0.0
     spread_pct: float = 0.0
+    min_notional: float = 0.0
+    step_size: float = 0.0
+    tick_size: float = 0.0
 
 
 def resample_ohlcv(df: pd.DataFrame, rule: str = "4h") -> pd.DataFrame:
@@ -107,6 +114,7 @@ class BinanceClient:
         self._endpoint_index = 0
         self._blocked_endpoints: Set[str] = set()
         self._ticker_map: Dict[str, SymbolInfo] = {}
+        self._symbol_filters: Dict[str, Dict[str, float]] = {}
 
     def _split_symbol(self, symbol: str) -> Optional[Tuple[str, str]]:
         """Split a Binance symbol into (base_asset, quote_asset) if it matches configured quotes."""
@@ -185,33 +193,122 @@ class BinanceClient:
 
         raise RuntimeError(f"Failed to fetch {path} after {max_attempts} endpoint attempts")
 
+    @staticmethod
+    def _parse_symbol_filters(raw_filters: List[dict]) -> Dict[str, float]:
+        """Extract min_notional, step_size, and tick_size from Binance exchangeInfo filters."""
+        min_notional = 0.0
+        step_size = 0.0
+        tick_size = 0.0
+        for flt in raw_filters or []:
+            ftype = flt.get("filterType", "")
+            if ftype == "LOT_SIZE":
+                try:
+                    val = float(flt.get("stepSize", 0) or 0)
+                    if math.isfinite(val) and val > 0:
+                        step_size = val
+                except (ValueError, TypeError):
+                    pass
+            elif ftype == "PRICE_FILTER":
+                try:
+                    val = float(flt.get("tickSize", 0) or 0)
+                    if math.isfinite(val) and val > 0:
+                        tick_size = val
+                except (ValueError, TypeError):
+                    pass
+            elif ftype in ("MIN_NOTIONAL", "NOTIONAL"):
+                try:
+                    val = float(flt.get("notional", flt.get("minNotional", 0)) or 0)
+                    if math.isfinite(val) and val > 0:
+                        min_notional = val
+                except (ValueError, TypeError):
+                    pass
+        return {
+            "min_notional": min_notional,
+            "step_size": step_size,
+            "tick_size": tick_size,
+        }
+
     async def get_exchange_info(self) -> List[SymbolInfo]:
-        """Get all active trading pairs info."""
-        cache_key = "binance_exchange_info"
+        """Get all active trading pairs and live LOT_SIZE / PRICE_FILTER / MIN_NOTIONAL filters."""
+        cache_key = "binance_exchange_info_v2"
         cached = self.cache.get(cache_key)
         if cached:
+            if not self._symbol_filters:
+                for s in cached:
+                    if s.min_notional > 0 or s.step_size > 0 or s.tick_size > 0:
+                        self._symbol_filters[s.symbol] = {
+                            "min_notional": s.min_notional,
+                            "step_size": s.step_size,
+                            "tick_size": s.tick_size,
+                            "source": "binance_cached",
+                        }
             return cached
 
         async with aiohttp.ClientSession() as session:
+            # Prefer USDT-M Futures exchangeInfo for live futures MIN_NOTIONAL & stepSize;
+            # fall back gracefully to unrestricted spot mirror if fapi is geo-blocked (HTTP 451).
+            futures_filters: Dict[str, Dict[str, float]] = {}
+            try:
+                async with session.get(
+                    f"{self.futures_url}/fapi/v1/exchangeInfo",
+                    timeout=aiohttp.ClientTimeout(total=10),
+                ) as fresp:
+                    if fresp.status == 200:
+                        fdata = await fresp.json()
+                        for s in fdata.get("symbols", []):
+                            if s.get("status") == "TRADING" and s.get("quoteAsset") in self.quote_assets:
+                                futures_filters[s["symbol"]] = self._parse_symbol_filters(s.get("filters", []))
+            except Exception as e:
+                logger.debug(f"Binance futures exchangeInfo unavailable, using spot mirror filters: {e}")
+
             data = await self._fetch(session, "/api/v3/exchangeInfo")
 
         symbols = []
         for s in data.get("symbols", []):
             if s.get("status") == "TRADING" and s.get("quoteAsset") in self.quote_assets:
+                sym = s["symbol"]
+                spot_f = self._parse_symbol_filters(s.get("filters", []))
+                fut_f = futures_filters.get(sym, {})
+                min_not = fut_f.get("min_notional") or spot_f.get("min_notional") or 0.0
+                step_sz = fut_f.get("step_size") or spot_f.get("step_size") or 0.0
+                tick_sz = fut_f.get("tick_size") or spot_f.get("tick_size") or 0.0
+                self._symbol_filters[sym] = {
+                    "min_notional": min_not,
+                    "step_size": step_sz,
+                    "tick_size": tick_sz,
+                    "source": "binance_futures" if fut_f.get("min_notional") else "binance_spot",
+                }
                 symbols.append(
                     SymbolInfo(
-                        symbol=s["symbol"],
+                        symbol=sym,
                         base_asset=s["baseAsset"],
                         quote_asset=s["quoteAsset"],
                         status=s["status"],
                         volume_24h=0.0,
                         price_change_pct_24h=0.0,
                         quote_volume_24h=0.0,
+                        min_notional=min_not,
+                        step_size=step_sz,
+                        tick_size=tick_sz,
                     )
                 )
 
+        # Preserve filters for futures-only symbols absent from spot exchangeInfo
+        for sym, fut_f in futures_filters.items():
+            if sym not in self._symbol_filters:
+                self._symbol_filters[sym] = {
+                    "min_notional": fut_f.get("min_notional", 0.0),
+                    "step_size": fut_f.get("step_size", 0.0),
+                    "tick_size": fut_f.get("tick_size", 0.0),
+                    "source": "binance_futures",
+                }
+
         self.cache.set(cache_key, symbols)
         return symbols
+
+    def get_symbol_filters(self, symbol: str) -> Dict[str, float]:
+        """Return cached exchangeInfo filters (min_notional, step_size, tick_size) for symbol."""
+        return dict(self._symbol_filters.get(symbol, {}))
 
     async def get_24h_tickers(self, session: Optional[aiohttp.ClientSession] = None) -> List[SymbolInfo]:
         """Get 24h ticker statistics for all pairs in a single request."""

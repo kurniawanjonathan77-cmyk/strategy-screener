@@ -20,15 +20,21 @@ def calculate_metrics(trades: pd.DataFrame, initial_capital: float = 10000.0) ->
             "sharpe_ratio": 0.0,
             "max_drawdown": 0.0,
             "total_return": 0.0,
+            "time_exits": 0,
             "equity_curve": [],
         }
 
     total_trades = len(trades)
     ret_col = "return_dec" if "return_dec" in trades.columns else "pnl"
-    # Honest metrics: tiny breakeven locks (<= +0.25%) are NOT counted as full TP wins
+    is_time_exit = (
+        trades["exit_reason"].astype(str).str.upper().eq("TIME_EXIT")
+        if "exit_reason" in trades.columns
+        else pd.Series(False, index=trades.index)
+    )
+    # Honest metrics: tiny breakeven locks (<= +0.25%) and TIME_EXIT are NOT counted as full TP wins
     be_thresh = 0.0025 if ret_col == "return_dec" else 2.5
-    real_wins = trades[trades[ret_col] > be_thresh]
-    breakevens = trades[(trades[ret_col] >= -0.001) & (trades[ret_col] <= be_thresh)]
+    real_wins = trades[(trades[ret_col] > be_thresh) & (~is_time_exit)]
+    breakevens = trades[(trades[ret_col] >= -0.001) & (trades[ret_col] <= be_thresh) & (~is_time_exit)]
     pos_trades = trades[trades[ret_col] > 0]
     losses = trades[trades[ret_col] < 0]
 
@@ -86,6 +92,7 @@ def calculate_metrics(trades: pd.DataFrame, initial_capital: float = 10000.0) ->
         "sharpe_ratio": round(float(sharpe_ratio), 2),
         "max_drawdown": round(float(max_drawdown), 4),
         "total_return": round(float(total_return), 4),
+        "time_exits": int(is_time_exit.sum()),
         "equity_curve": [round(float(v), 2) for v in equity_curve[-100:]],
     }
 

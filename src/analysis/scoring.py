@@ -17,7 +17,7 @@ Classifies every candidate strictly into:
 from typing import Dict, List, Optional, Set, Tuple
 
 from src.strategies.base import Signal, round_price, safe_float
-from src.strategies.futures import FuturesCalculator
+from src.strategies.futures import FuturesCalculator, calc_safe_leverage_2x_sl, floor_to_step
 
 # Strategy family mapping so two near-duplicate mean-reversion triggers never fake "2x confluence"
 STRATEGY_FAMILY = {
@@ -44,19 +44,20 @@ def estimate_slippage_pct(
     timeframe: str = "1h",
 ) -> float:
     """Estimate round-trip slippage (%) from real bid-ask spread, 24h liquidity, and order type."""
-    spread = max(0.0, float(spread_pct or 0.0))
+    spread = max(0.0, safe_float(spread_pct, 0.0))
+    vol = max(0.0, safe_float(volume_24h_usd, 0.0))
     if entry_type == "limit":
         # Limit entry pays maker on entry and taker/stop on exit -> half spread + small stop slippage
         base = max(0.015, spread * 0.6)
     else:
         base = max(0.03, spread * 1.25)
 
-    if volume_24h_usd > 0:
-        if volume_24h_usd < 5_000_000:
+    if vol > 0:
+        if vol < 5_000_000:
             base += 0.08
-        elif volume_24h_usd < 15_000_000:
+        elif vol < 15_000_000:
             base += 0.04
-        elif volume_24h_usd < 50_000_000:
+        elif vol < 50_000_000:
             base += 0.015
 
     if timeframe == "5m":
@@ -144,6 +145,8 @@ def build_margin_sizing_table(
     fee_rt_pct: float,
     slippage_pct: float,
     margins: Tuple[float, ...] = MARGIN_PRESETS_USD,
+    step_size: float = 0.0,
+    account_equity_usd: float = 10.0,
 ) -> List[Dict]:
     """Compute exact executable sizing, coin qty, fee+slippage, and net USD PnL for $2/$5/$10/$50."""
     fee_dec = fee_rt_pct / 100.0
@@ -151,8 +154,10 @@ def build_margin_sizing_table(
     rows: List[Dict] = []
 
     for margin in margins:
-        notional = margin * safe_leverage
-        qty = (notional / entry_price) if entry_price > 0 else 0.0
+        raw_notional = margin * safe_leverage
+        raw_qty = (raw_notional / entry_price) if entry_price > 0 else 0.0
+        qty = floor_to_step(raw_qty, step_size) if step_size > 0 else raw_qty
+        notional = (qty * entry_price) if step_size > 0 else raw_notional
         fee_usd = notional * fee_dec
         slip_usd = notional * slip_dec
         cost_usd = fee_usd + slip_usd
@@ -164,14 +169,15 @@ def build_margin_sizing_table(
         net_tp1 = gross_tp1 - cost_usd
         net_tp2 = gross_tp2 - cost_usd
         net_sl = -min(margin, gross_sl + cost_usd)
+        eq_risk_pct = (abs(net_sl) / account_equity_usd * 100.0) if account_equity_usd > 0 else 0.0
 
         rows.append(
             {
                 "margin_usd": round(margin, 2),
                 "leverage": int(safe_leverage),
                 "notional_usd": round(notional, 2),
-                "qty": round(qty, 6 if qty < 1 else 3 if qty < 100 else 1),
-                "meets_min_notional": bool(notional >= min_notional_usd),
+                "qty": qty if step_size > 0 else round(qty, 6 if qty < 1 else 3 if qty < 100 else 1),
+                "meets_min_notional": bool(notional >= min_notional_usd and qty > 0),
                 "min_notional_usd": round(min_notional_usd, 2),
                 "fee_usd": round(fee_usd, 4),
                 "slippage_usd": round(slip_usd, 4),
@@ -180,6 +186,7 @@ def build_margin_sizing_table(
                 "net_tp2_usd": round(net_tp2, 2),
                 "net_sl_usd": round(net_sl, 2),
                 "sl_margin_risk_pct": round(abs(net_sl) / margin * 100.0, 1) if margin > 0 else 100.0,
+                "risk_pct_equity": round(eq_risk_pct, 2),
                 "tp2_roi_pct": round(net_tp2 / margin * 100.0, 1) if margin > 0 else 0.0,
             }
         )
@@ -196,6 +203,9 @@ def evaluate_and_calibrate_signal(
     futures_meta: Optional[Dict],
     symbol_stats: Optional[Dict],
     agreeing_strategies: Optional[List[str]] = None,
+    symbol_filters: Optional[Dict] = None,
+    account_equity_usd: Optional[float] = None,
+    risk_per_trade_pct: Optional[float] = None,
 ) -> Dict:
     """
     Audit a candidate signal across all 6 institutional evidence pillars, enforce minimum
@@ -274,9 +284,44 @@ def evaluate_and_calibrate_signal(
     funding_8h_pct = safe_float(fund_obj.get("rate_8h_pct"), 0.0)
     funding_src = str(fund_obj.get("source", "estimated"))
     oi_usd = safe_float(fut.get("open_interest_usd"), 0.0)
-    min_notional_usd = safe_float(
-        fut.get("min_notional_usd"),
-        FuturesCalculator(config).get_min_notional(signal.symbol),
+    fut_calc = FuturesCalculator(config)
+    eff_filters = dict(symbol_filters or {})
+    if not eff_filters.get("min_notional") and fut.get("min_notional_usd"):
+        eff_filters["min_notional"] = safe_float(fut.get("min_notional_usd"))
+    if not eff_filters.get("step_size") and fut.get("step_size"):
+        eff_filters["step_size"] = safe_float(fut.get("step_size"))
+    if not eff_filters.get("tick_size") and fut.get("tick_size"):
+        eff_filters["tick_size"] = safe_float(fut.get("tick_size"))
+
+    min_notional_usd = fut_calc.get_min_notional(signal.symbol, eff_filters)
+    step_size = safe_float(eff_filters.get("step_size"), 0.0)
+    tick_size = safe_float(eff_filters.get("tick_size"), 0.0)
+    mmr_dec = safe_float((fut.get("margin") or {}).get("maintenance_pct"), 0.5) / 100.0
+    safe_lev_2x = calc_safe_leverage_2x_sl(sl_dist_dec, mmr_dec)
+
+    # Risk % of Account Equity sizing (optional explicit check when account equity & risk % configured)
+    fut_cfg = config.get("futures", {})
+    eff_equity = safe_float(
+        account_equity_usd if account_equity_usd is not None else fut_cfg.get("portfolio_value_usdt", 10.0),
+        10.0,
+    )
+    eff_risk_pct = safe_float(
+        risk_per_trade_pct if risk_per_trade_pct is not None else fut_cfg.get("risk_per_trade_pct", 0.02),
+        0.02,
+    )
+    risk_sizing = fut_calc.calculate_risk_sizing(
+        symbol=signal.symbol,
+        entry_price=entry,
+        sl_distance=sl_dist_dec,
+        tp1_distance=tp1_dist_dec,
+        tp2_distance=tp2_dist_dec,
+        direction=direction,
+        equity_usd=eff_equity,
+        risk_pct=eff_risk_pct,
+        leverage=safe_lev,
+        fee_rt_pct=fee_rt_pct,
+        slippage_pct=slippage_pct,
+        symbol_filters={"min_notional": min_notional_usd, "step_size": step_size, "tick_size": tick_size},
     )
 
     # Gross and Net R:R (after fees + slippage)
@@ -618,6 +663,27 @@ def evaluate_and_calibrate_signal(
         "Use core validated strategies (5x-50x)",
         fatal=False,
     )
+    # Risk % Equity min-notional & equity-margin gate:
+    # - margin_required > equity -> fatal NO_TRADE
+    # - notional < MIN_NOTIONAL -> NEVER auto-bump size/lev; downgrade VALID_SETUP -> WATCHLIST
+    if risk_sizing["margin_exceeds_equity"]:
+        _gate(
+            "risk_min_notional",
+            False,
+            risk_sizing["reason"],
+            f"Margin dibutuhkan (${risk_sizing['margin_required_usd']:.2f}) harus <= equity (${eff_equity:.2f})",
+            fatal=True,
+        )
+    elif risk_sizing["below_min_notional"]:
+        _gate(
+            "risk_min_notional",
+            False,
+            risk_sizing["reason"],
+            f"Notional >= ${risk_sizing.get('effective_min_notional_usd', min_notional_usd):.2f} (atau equity >= ${risk_sizing['min_equity_for_risk_usd']:.2f} pada risk {eff_risk_pct*100:.1f}%)",
+            fatal=False,
+        )
+    else:
+        passed_gates.append("risk_min_notional")
 
     # =========================================================================
     # FINAL CALIBRATED SCORE (0-100) & SETUP STATUS VERDICT
@@ -660,21 +726,26 @@ def evaluate_and_calibrate_signal(
         min_notional_usd=min_notional_usd,
         fee_rt_pct=fee_rt_pct,
         slippage_pct=slippage_pct,
+        step_size=step_size,
+        account_equity_usd=eff_equity,
     )
 
-    expiry_hours = 6 if tf == "5m" else (12 if tf == "15m" else 24)
+    exp_cfg = (config.get("history") or {}).get("pending_expiry_hours") or {}
+    expiry_hours = safe_float(exp_cfg.get(tf), 2.0 if tf == "5m" else (6.0 if tf == "15m" else 24.0))
     sl_verb = "below" if direction == "long" else "above"
     tp1_verb = "above" if direction == "long" else "below"
     cancel_conditions = [
         f"Invalidation: {tf} candle closes {sl_verb} SL {round_price(sl)} ({sl_dist_dec*100:.2f}% risk).",
-        f"Cancel unfilled entry if price reaches TP1 {round_price(tp1)} ({tp1_verb} zone) before filling.",
-        f"Expire setup if entry zone {entry_range[0]}–{entry_range[1]} is not filled within {expiry_hours}h.",
+        f"Cancel unfilled entry (CANCELLED_TP_BEFORE_FILL) if price reaches TP1 {round_price(tp1)} ({tp1_verb} zone) before filling.",
+        f"Cancel unfilled entry (CANCELLED_SL_BEFORE_FILL) if price hits SL {round_price(sl)} before filling.",
+        f"Expire unfilled setup (EXPIRED_NO_FILL) if entry zone {entry_range[0]}–{entry_range[1]} is not filled within {expiry_hours:g}h.",
+        f"BE rule: move SL to BE lock {round_price(be_lock)} ONLY on the next candle after a {tf} candle closes past TP1 {round_price(tp1)}.",
         f"Abort if BTC dumps >2.0% in 1h (for LONG) / pumps >2.0% (for SHORT) or adverse funding > {max_adverse_funding_pct:.2f}%/8h.",
     ]
 
     invalidation_text = (
         f"Setup invalidated if price breaks {sl_verb} {round_price(sl)} "
-        f"(-{sl_dist_dec*100:.2f}% spot, {sl_margin_risk_pct:.1f}% margin risk at {safe_lev}x; Liq {round_price(liq_price)})."
+        f"(-{sl_dist_dec*100:.2f}% spot, {sl_margin_risk_pct:.1f}% margin risk at {safe_lev}x; Est. Liq (Isolated) {round_price(liq_price)})."
     )
 
     trade_plan = {
@@ -692,15 +763,18 @@ def evaluate_and_calibrate_signal(
         "invalidation": invalidation_text,
         "tp1": round_price(tp1),
         "tp1_pct": round(tp1_dist_dec * 100.0, 2),
-        "tp1_action": f"Take 40-50% partial at {be_r:.2f}R & move SL to BE lock {round_price(be_lock)}",
+        "tp1_action": f"TP1 (partial 40–50%, BE after candle close past {round_price(tp1)} -> lock {round_price(be_lock)})",
         "be_lock_price": round_price(be_lock),
         "tp2": round_price(tp2),
         "tp2_pct": round(tp2_dist_dec * 100.0, 2),
         "gross_rr": round(gross_rr, 2),
         "net_rr": round(net_rr, 2),
         "safe_leverage": int(safe_lev),
+        "safe_leverage_2x_sl": int(safe_lev_2x),
         "max_safe_leverage": int(max_safe_lev),
         "liq_price": round_price(liq_price),
+        "est_liq_isolated": round_price(liq_price),
+        "margin_mode": "ISOLATED",
         "liq_buffer_pct": round(liq_buf_pct, 2),
         "sl_before_liq": sl_before_liq,
         "fee_round_trip_pct": round(fee_rt_pct, 3),
@@ -712,6 +786,12 @@ def evaluate_and_calibrate_signal(
         "funding_8h_pct": round(funding_8h_pct, 4),
         "funding_source": funding_src,
         "taker_buy_ratio": round(tbr, 3) if tbr is not None else None,
+        "exchange_filters": {
+            "min_notional_usd": round(min_notional_usd, 2),
+            "step_size": step_size,
+            "tick_size": tick_size,
+        },
+        "risk_sizing": risk_sizing,
         "reasons": list(meta.get("reasons") or []),
         "reversal_confirmed": rev_confirmed,
         "reversal_evidence": rev_evidence,

@@ -1,9 +1,33 @@
 """Futures Analysis Module - Multi-Tier Leverage Matrix (5x-100x), Liquidation Safety, Live Funding & OI"""
 
 from dataclasses import dataclass, field
+from decimal import Decimal, ROUND_DOWN
+import math
 from typing import Dict, List, Optional
 
 from src.strategies.base import round_price
+
+
+def floor_to_step(value: float, step_size: float) -> float:
+    """Floor a quantity/price strictly down to Binance stepSize/tickSize without float drift."""
+    if not math.isfinite(value) or value <= 0.0:
+        return 0.0
+    if not math.isfinite(step_size) or step_size <= 0.0:
+        return float(value)
+    d_val = Decimal(str(value))
+    d_step = Decimal(str(step_size)).normalize()
+    if d_step <= 0:
+        return float(value)
+    floored = (d_val // d_step) * d_step
+    return float(floored) if floored > 0 else 0.0
+
+
+def calc_safe_leverage_2x_sl(sl_distance: float, mmr: float = 0.005) -> int:
+    """Max leverage where isolated Liq distance from entry >= 2x SL distance from entry."""
+    if not math.isfinite(sl_distance) or sl_distance <= 0.0:
+        return 1
+    req_imr = 2.0 * sl_distance + max(0.0, mmr)
+    return max(1, min(100, int(1.0 / max(req_imr, 1e-4))))
 
 
 @dataclass
@@ -87,7 +111,7 @@ class FuturesCalculator:
         (100, "DEGEN"),
     ]
 
-    # Typical Binance/Bybit/OKX USDT-M Futures minimum order notional (USD)
+    # Conservative fallback minimum notional (USD) ONLY when live exchangeInfo is unavailable offline
     MIN_NOTIONAL_USD = {
         "BTCUSDT": 100.0,
         "ETHUSDT": 20.0,
@@ -123,8 +147,130 @@ class FuturesCalculator:
         label_map = {3: "LOW", 5: "SAFE", 10: "MOD", 15: "MOD+", 20: "HIGH", 25: "HIGH", 50: "SCALP", 75: "DEGEN", 100: "DEGEN"}
         self.tiers_spec = [(int(t), label_map.get(int(t), f"{int(t)}x")) for t in raw_tiers]
 
-    def get_min_notional(self, symbol: str) -> float:
+    def get_min_notional(self, symbol: str, symbol_filters: Optional[Dict] = None) -> float:
+        live_val = float((symbol_filters or {}).get("min_notional") or 0.0)
+        if math.isfinite(live_val) and live_val > 0.0:
+            return live_val
         return float(self.MIN_NOTIONAL_USD.get(symbol, self.MIN_NOTIONAL_USD["default"]))
+
+    def calculate_risk_sizing(
+        self,
+        symbol: str,
+        entry_price: float,
+        sl_distance: float,
+        tp1_distance: float,
+        tp2_distance: float,
+        direction: str,
+        equity_usd: float,
+        risk_pct: float,
+        leverage: int,
+        fee_rt_pct: float,
+        slippage_pct: float,
+        symbol_filters: Optional[Dict] = None,
+    ) -> Dict:
+        """
+        Risk % of Account Equity position sizing:
+          risk_usd = equity * risk_pct
+          notional = risk_usd / (sl_distance + fee_rt + slippage)
+          qty      = floor_to_step(notional / entry_price, stepSize)
+        Never auto-bumps size or leverage when notional < min_notional.
+        """
+        def _finite_nonneg(val, default: float = 0.0) -> float:
+            try:
+                f = float(val)
+                return f if math.isfinite(f) and f >= 0.0 else default
+            except (TypeError, ValueError):
+                return default
+
+        entry_p = _finite_nonneg(entry_price, 0.0)
+        eq = _finite_nonneg(equity_usd, 0.0)
+        rp = _finite_nonneg(risk_pct, 0.0)
+        lev = max(1, min(100, int(leverage or 1)))
+        sl_d = max(1e-6, _finite_nonneg(sl_distance, 0.0))
+        tp1_d = _finite_nonneg(tp1_distance, 0.0)
+        tp2_d = _finite_nonneg(tp2_distance, 0.0)
+        fee_p = _finite_nonneg(fee_rt_pct, 0.0)
+        slip_p = _finite_nonneg(slippage_pct, 0.0)
+        cost_d = (fee_p + slip_p) / 100.0
+        mmr = self._get_maintenance_margin(symbol)
+
+        filters = symbol_filters or {}
+        min_notional = self.get_min_notional(symbol, filters)
+        step_size = _finite_nonneg(filters.get("step_size"), 0.0)
+        tick_size = _finite_nonneg(filters.get("tick_size"), 0.0)
+
+        risk_usd = eq * rp
+        raw_notional = risk_usd / (sl_d + cost_d) if (sl_d + cost_d) > 0 else 0.0
+        raw_qty = (raw_notional / entry_p) if entry_p > 0 else 0.0
+        qty = floor_to_step(raw_qty, step_size) if step_size > 0 else raw_qty
+        notional = qty * entry_p if qty > 0 else 0.0
+        margin_required = (notional / lev) if notional > 0 else 0.0
+
+        liq_long, liq_short = self._calc_liquidation_prices(entry_p, lev, mmr)
+        liq_price = liq_long if direction == "long" else liq_short
+        liq_dist_pct = abs(entry_p - liq_price) / max(entry_p, 1e-12) * 100.0 if entry_p > 0 else 0.0
+        safe_lev_2x = calc_safe_leverage_2x_sl(sl_d, mmr)
+
+        below_min_notional = (notional < min_notional) or (qty <= 0.0)
+        margin_exceeds_equity = margin_required > eq
+
+        # Notional minimum nyata juga dibatasi lot terkecil (stepSize * entry), bukan minNot saja.
+        effective_min_notional = max(min_notional, step_size * entry_p) if entry_p > 0 else min_notional
+        min_equity_needed = (effective_min_notional * (sl_d + cost_d)) / rp if rp > 0 else 0.0
+        fee_usd = notional * (fee_p / 100.0)
+        slip_usd = notional * (slip_p / 100.0)
+        cost_usd = fee_usd + slip_usd
+        net_sl_usd = -min(margin_required, notional * sl_d + cost_usd) if margin_required > 0 else 0.0
+        net_tp1_usd = (notional * tp1_d - cost_usd) if notional > 0 else 0.0
+        net_tp2_usd = (notional * tp2_d - cost_usd) if notional > 0 else 0.0
+
+        risk_pct_margin = (abs(net_sl_usd) / margin_required * 100.0) if margin_required > 0 else 0.0
+        risk_pct_equity = (abs(net_sl_usd) / eq * 100.0) if eq > 0 else 0.0
+
+        reason = ""
+        if margin_exceeds_equity:
+            reason = f"margin dibutuhkan (${margin_required:.2f}) melebihi equity (${eq:.2f})"
+        elif below_min_notional:
+            reason = (
+                f"size di bawah min notional untuk risk {rp * 100:.1f}% equity ini "
+                f"(notional ${notional:.2f} < minNot efektif ${effective_min_notional:.2f}; "
+                f"butuh min notional ${effective_min_notional:.2f} atau equity >= ${min_equity_needed:.2f})"
+            )
+
+        return {
+            "mode": "risk_equity",
+            "equity_usd": round(eq, 2),
+            "risk_pct": round(rp * 100.0, 2),
+            "risk_usd": round(risk_usd, 4),
+            "cost_pct": round(cost_d * 100.0, 3),
+            "raw_notional_usd": round(raw_notional, 2),
+            "notional_usd": round(notional, 2),
+            "qty": qty,
+            "step_size": step_size,
+            "tick_size": tick_size,
+            "min_notional_usd": round(min_notional, 2),
+            "effective_min_notional_usd": round(effective_min_notional, 2),
+            "min_equity_for_risk_usd": round(min_equity_needed, 2),
+            "leverage": lev,
+            "safe_leverage_2x_sl": safe_lev_2x,
+            "margin_required_usd": round(margin_required, 2),
+            "est_liq_isolated": round_price(liq_price),
+            "liq_distance_pct": round(liq_dist_pct, 2),
+            "liq_ge_2x_sl": bool(liq_dist_pct >= sl_d * 200.0),
+            "fee_usd": round(fee_usd, 4),
+            "slippage_usd": round(slip_usd, 4),
+            "total_cost_usd": round(cost_usd, 4),
+            "net_tp1_usd": round(net_tp1_usd, 2),
+            "net_tp2_usd": round(net_tp2_usd, 2),
+            "net_sl_usd": round(net_sl_usd, 2),
+            "risk_pct_margin": round(risk_pct_margin, 1),
+            "risk_pct_equity": round(risk_pct_equity, 2),
+            "below_min_notional": bool(below_min_notional),
+            "margin_exceeds_equity": bool(margin_exceeds_equity),
+            "is_valid": bool((not below_min_notional) and (not margin_exceeds_equity)),
+            "reason": reason,
+            "isolated_warning": lev >= 20,
+        }
 
     def calculate_micro_plan(
         self,
@@ -136,6 +282,7 @@ class FuturesCalculator:
         budget_usd: float = None,
         leverage_class: str = "swing_5x_15x",
         fee_round_trip: Optional[float] = None,
+        symbol_filters: Optional[Dict] = None,
     ) -> Dict:
         """
         Compute realistic <$10 entry feasibility for Binance/Bybit/OKX USDT-M Futures:
@@ -145,7 +292,7 @@ class FuturesCalculator:
         - Models round-trip fee (0.09% taker, 0.06% maker-limit for 100x precision) for honest net PnL.
         """
         budget = float(budget_usd if budget_usd is not None else self.micro_budget_usd)
-        min_notional = self.get_min_notional(symbol)
+        min_notional = self.get_min_notional(symbol, symbol_filters)
         fee_rt = float(fee_round_trip if fee_round_trip is not None else self.fee_round_trip)
 
         if leverage_class == "ultra_100x":
@@ -420,6 +567,7 @@ def add_futures_to_signal(
     live_funding_rate: Optional[float] = None,
     open_interest_usd: float = 0.0,
     funding_source: str = "estimated",
+    symbol_filters: Optional[Dict] = None,
 ) -> dict:
     """Attach futures risk, margin, liquidation, live funding/OI, and 5x-100x tier matrix."""
     calc = FuturesCalculator(config)
@@ -477,7 +625,12 @@ def add_futures_to_signal(
         suggested_leverage=metrics.suggested_leverage,
         leverage_class=leverage_class,
         fee_round_trip=effective_fee_rt,
+        symbol_filters=symbol_filters,
     )
+    live_min_notional = calc.get_min_notional(signal_dict["symbol"], symbol_filters)
+    step_size = float((symbol_filters or {}).get("step_size") or 0.0)
+    tick_size = float((symbol_filters or {}).get("tick_size") or 0.0)
+    safe_lev_2x = calc_safe_leverage_2x_sl(metrics.sl_distance_pct / 100.0, metrics.maintenance_margin_pct / 100.0)
 
     signal_dict["metadata"]["leverage_class"] = leverage_class
     signal_dict["metadata"]["entry_type"] = entry_type
@@ -489,11 +642,15 @@ def add_futures_to_signal(
         "entry_type": entry_type,
         "fee_round_trip_pct": round(effective_fee_rt * 100.0, 3),
         "micro_plan": micro_plan,
-        "min_notional_usd": micro_plan["min_notional_usd"],
+        "min_notional_usd": round(live_min_notional, 2),
+        "step_size": step_size,
+        "tick_size": tick_size,
+        "filter_source": str((symbol_filters or {}).get("source", "fallback")),
         "leverage": {
             "suggested": int(metrics.suggested_leverage),
             "aggressive": int(metrics.aggressive_leverage),
             "max_safe": int(metrics.max_safe_leverage),
+            "safe_2x_sl": int(safe_lev_2x),
             "current": int(metrics.suggested_leverage),
         },
         "liquidation": {
