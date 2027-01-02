@@ -1054,6 +1054,9 @@ def generate_html(payload: Dict) -> str:
     let visibleSignals = [];
     let chartInstances = [];
     let equityChartInstance = null;
+    const livePrices = {{}};
+    let liveLastUpdated = null;
+    let liveFetchBusy = false;
 
     const CLASS_META = {{
       swing_5x_15x: {{ label: "5x–15x Swing (1h)", shortLabel: "5x–15x", maxNative: 20 }},
@@ -1152,12 +1155,20 @@ def generate_html(payload: Dict) -> str:
     function renderTopChrome() {{
       const reg = DATA.market_regime || {{}};
       const chg = Number(reg.btc_24h_pct || 0);
-      document.getElementById("btcReadout").innerHTML = reg.btc_price
-        ? `<span>BTC</span> <strong>$${{Number(reg.btc_price).toLocaleString("en-US", {{ maximumFractionDigits: 0 }})}}</strong> <span class="${{chg >= 0 ? "pos" : "neg"}}">${{chg >= 0 ? "+" : ""}}${{chg.toFixed(1)}}%</span> <span class="faint">${{esc(reg.regime || "")}}</span>`
+      const btcNow = livePrices["BTCUSDT"] || reg.btc_price;
+      document.getElementById("btcReadout").innerHTML = btcNow
+        ? `<span>BTC</span> <strong>$${{Number(btcNow).toLocaleString("en-US", {{ maximumFractionDigits: 0 }})}}</strong> <span class="${{chg >= 0 ? "pos" : "neg"}}">${{chg >= 0 ? "+" : ""}}${{chg.toFixed(1)}}%</span> <span class="faint">${{esc(reg.regime || "")}}</span>`
         : esc(reg.regime || "");
 
-      const ts = DATA.timestamp ? new Date(DATA.timestamp) : new Date();
-      document.getElementById("scanTimestamp").textContent = ts.toISOString().slice(11, 16) + " UTC";
+      if (liveLastUpdated) {{
+        const hh = String(liveLastUpdated.getHours()).padStart(2, "0");
+        const mm = String(liveLastUpdated.getMinutes()).padStart(2, "0");
+        const ss = String(liveLastUpdated.getSeconds()).padStart(2, "0");
+        document.getElementById("scanTimestamp").innerHTML = `<span class="pos">Live</span> ${{hh}}:${{mm}}:${{ss}}`;
+      }} else {{
+        const ts = DATA.timestamp ? new Date(DATA.timestamp) : new Date();
+        document.getElementById("scanTimestamp").textContent = ts.toISOString().slice(11, 16) + " UTC";
+      }}
 
       document.getElementById("navCountSignals").textContent = cryptoSignals.length;
       document.getElementById("navCountHist").textContent = histRecords.length;
@@ -1398,13 +1409,16 @@ def generate_html(payload: Dict) -> str:
       const tf = meta.timeframe || "1h";
       const isLong = s.direction === "long";
       const isLimit = (meta.entry_type || fut.entry_type) === "limit";
-      const nowP = Number(meta.current_market_price || 0);
-      const limitDist = Number(meta.limit_distance_pct || 0);
+      const nowP = Number(livePrices[s.symbol] || meta.current_market_price || 0);
+      const limitDist = nowP > 0 && Number(s.entry_price || 0) > 0
+        ? Math.abs(Number(s.entry_price) - nowP) / nowP * 100
+        : Number(meta.limit_distance_pct || 0);
       const sim = computeSim(s, state.simLev, state.simMargin);
 
       const entry = Number(s.entry_price || 0);
       const sl = Number(s.stop_loss || 0);
       const bePrice = isLong ? entry + Math.abs(entry - sl) * 1.05 : entry - Math.abs(entry - sl) * 1.05;
+      const liveMovePct = nowP > 0 && entry > 0 ? ((isLong ? (nowP - entry) : (entry - nowP)) / entry) * 100 : null;
       const tvUrl = `https://www.tradingview.com/chart/?symbol=BINANCE:${{encodeURIComponent(s.symbol)}}&interval=${{tf === "5m" ? "5" : tf === "15m" ? "15" : "60"}}`;
 
       const targetTab = sim.lev >= 75 ? "ultra_100x" : sim.lev >= 40 ? "scalp_50x" : "sniper_20x_35x";
@@ -1504,6 +1518,7 @@ def generate_html(payload: Dict) -> str:
           </div>
           ${{renderTrackHtml(s, sim)}}
           <div class="ledger tnum">
+            ${{nowP > 0 ? `<div class="ledger-row"><span class="k">Live market price</span><span class="v">${{fmtPrice(nowP)}}${{liveMovePct !== null && !isLimit ? ` <span class="${{liveMovePct >= 0 ? "pos" : "neg"}}">(${{liveMovePct >= 0 ? "+" : ""}}${{liveMovePct.toFixed(2)}}%)</span>` : ""}}</span></div>` : ""}}
             <div class="ledger-row"><span class="k">${{isLimit ? "Limit entry" : "Entry price"}}</span><span class="v">${{fmtPrice(entry)}}</span></div>
             <div class="ledger-row"><span class="k">Stop loss</span><span class="v neg">${{fmtPrice(sl)}} (-${{sim.slDistPct.toFixed(2)}}%)</span></div>
             <div class="ledger-row"><span class="k">Breakeven trigger (1.05R)</span><span class="v warn">${{fmtPrice(bePrice)}}</span></div>
@@ -1740,34 +1755,73 @@ def generate_html(payload: Dict) -> str:
         return;
       }}
 
-      tbody.innerHTML = filtered.map(r => {{
-        const base = String(r.symbol || "").replace(/(USDT|USDC)$/, "");
+      const marginFrac = Number(s.margin_fraction_pct ?? 20) / 100.0;
+      const estMargin = curBal * marginFrac;
+
+      function liveMetricsFor(r) {{
         const isLong = r.direction === "long";
         const isClosed = ["WIN", "BE", "LOSS", "LIQ"].includes(r.status);
-        const exitOrNow = isClosed ? r.exit_price : r.last_price;
-        const roe = isClosed ? Number(r.realized_lev_roe_pct || 0) : Number(r.unrealized_lev_roe_pct || 0);
-        const pnlUsd = isClosed ? Number(r.paper_pnl_usd || 0) : null;
-        const pnlCell = pnlUsd !== null
-          ? `<span class="${{pnlUsd >= 0 ? "pos" : "neg"}}" style="font-weight:500">${{pnlUsd >= 0 ? "+" : ""}}$${{pnlUsd.toFixed(2)}}</span>`
+        const entry = Number(r.entry_price || 0);
+        const sl = Number(r.stop_loss || 0);
+        const tp = Number(r.take_profit || 0);
+        const beTrig = Number(r.be_trigger_price || 0);
+        const lev = Math.max(1, Number(r.native_leverage || 5));
+        const feePct = Number(r.fee_round_trip_pct || 0.09);
+        const liveP = !isClosed && livePrices[r.symbol] ? Number(livePrices[r.symbol]) : null;
+        const exitOrNow = isClosed ? r.exit_price : (liveP || r.last_price);
+
+        let roe = isClosed ? Number(r.realized_lev_roe_pct || 0) : Number(r.unrealized_lev_roe_pct || 0);
+        let pnlUsd = isClosed ? Number(r.paper_pnl_usd || 0) : null;
+        let liveHint = "";
+
+        if (!isClosed && liveP && entry > 0) {{
+          if (r.status === "OPEN") {{
+            const spotPct = (isLong ? (liveP - entry) : (entry - liveP)) / entry * 100.0;
+            roe = Math.max(-100.0, (spotPct - feePct) * lev);
+            pnlUsd = Math.max(-estMargin, estMargin * (roe / 100.0));
+            if ((isLong && liveP >= tp) || (!isLong && liveP <= tp)) liveHint = "TP zone";
+            else if ((isLong && liveP <= sl) || (!isLong && liveP >= sl)) liveHint = "SL zone";
+            else if (!r.be_armed && beTrig > 0 && ((isLong && liveP >= beTrig) || (!isLong && liveP <= beTrig))) liveHint = "BE zone";
+          }} else if (r.status === "PENDING_LIMIT") {{
+            const dist = Math.abs(entry - liveP) / liveP * 100.0;
+            liveHint = dist <= 0.15 ? "Near fill" : `${{dist.toFixed(2)}}% away`;
+          }}
+        }}
+        return {{ isLong, isClosed, exitOrNow, roe, pnlUsd, liveHint, isLive: Boolean(liveP) }};
+      }}
+
+      tbody.innerHTML = filtered.map(r => {{
+        const base = String(r.symbol || "").replace(/(USDT|USDC)$/, "");
+        const m = liveMetricsFor(r);
+        const pnlCell = m.isClosed
+          ? `<span class="${{m.pnlUsd >= 0 ? "pos" : "neg"}}" style="font-weight:500">${{m.pnlUsd >= 0 ? "+" : ""}}$${{m.pnlUsd.toFixed(2)}}</span>`
+          : (r.status === "OPEN" && m.pnlUsd !== null)
+          ? `<span class="${{m.pnlUsd >= 0 ? "pos" : "neg"}}">${{m.pnlUsd >= 0 ? "+" : ""}}$${{m.pnlUsd.toFixed(2)}}</span>`
           : r.status === "OPEN"
           ? `<span class="faint">live</span>`
           : `<span class="faint">—</span>`;
-        const roeCell = r.status === "PENDING_LIMIT" || r.status === "EXPIRED"
+        const roeCell = r.status === "PENDING_LIMIT"
+          ? `<span class="faint">${{esc(m.liveHint || "waiting")}}</span>`
+          : r.status === "EXPIRED"
           ? `<span class="faint">—</span>`
-          : `<span class="${{roe >= 0 ? "pos" : "neg"}}">${{roe >= 0 ? "+" : ""}}${{roe.toFixed(1)}}%</span>`;
+          : `<span class="${{m.roe >= 0 ? "pos" : "neg"}}">${{m.roe >= 0 ? "+" : ""}}${{m.roe.toFixed(1)}}%</span>`;
+
+        const tagHtml = r.be_armed && r.status === "OPEN"
+          ? `<span class="tag-outline">BE locked</span>`
+          : (m.liveHint && r.status === "OPEN" ? `<span class="tag-outline">${{esc(m.liveHint)}}</span>` : "");
 
         return `
           <tr class="tnum">
             <td style="font-weight:600">${{esc(base)}}</td>
             <td>
-              <span class="${{isLong ? "pos" : "neg"}}" style="font-weight:600">${{isLong ? "Long" : "Short"}}</span>
+              <span class="${{m.isLong ? "pos" : "neg"}}" style="font-weight:600">${{m.isLong ? "Long" : "Short"}}</span>
               <span class="muted" style="margin-left:6px">${{esc(fmtStrat(r.strategy))}}</span>
               <span class="faint" style="margin-left:5px">${{r.native_leverage}}x ${{esc(r.timeframe)}}</span>
               ${{r.entry_type === "limit" ? `<span class="tag-outline">Limit</span>` : ""}}
             </td>
             <td class="num">${{fmtPrice(r.entry_price)}}</td>
-            <td class="num">${{exitOrNow ? fmtPrice(exitOrNow) : "—"}}</td>
-            <td>${{fmtStatus(r.status)}} ${{r.be_armed && r.status === "OPEN" ? `<span class="tag-outline">BE locked</span>` : ""}}</td>
+            <td class="num">${{m.exitOrNow ? fmtPrice(m.exitOrNow) : "—"}}</td>
+            <td>${{fmtStatus(r.status)}} ${{tagHtml}}</td>
             <td class="num">${{pnlCell}}</td>
             <td class="num">${{roeCell}}</td>
             <td class="num faint">${{fmtShortTime(r.closed_at || r.created_at)}}</td>
@@ -1778,30 +1832,31 @@ def generate_html(payload: Dict) -> str:
       if (mList) {{
         mList.innerHTML = filtered.map(r => {{
           const base = String(r.symbol || "").replace(/(USDT|USDC)$/, "");
-          const isLong = r.direction === "long";
-          const isClosed = ["WIN", "BE", "LOSS", "LIQ"].includes(r.status);
-          const exitOrNow = isClosed ? r.exit_price : r.last_price;
-          const roe = isClosed ? Number(r.realized_lev_roe_pct || 0) : Number(r.unrealized_lev_roe_pct || 0);
-          const pnlUsd = isClosed ? Number(r.paper_pnl_usd || 0) : null;
+          const m = liveMetricsFor(r);
+          const subR = m.isClosed
+            ? `${{m.pnlUsd >= 0 ? "+" : ""}}$${{m.pnlUsd.toFixed(2)}} (${{m.roe >= 0 ? "+" : ""}}${{m.roe.toFixed(0)}}%)`
+            : r.status === "OPEN"
+            ? `${{m.roe >= 0 ? "+" : ""}}${{m.roe.toFixed(1)}}%${{m.pnlUsd !== null ? " (" + (m.pnlUsd >= 0 ? "+" : "") + "$" + m.pnlUsd.toFixed(2) + ")" : ""}}`
+            : (m.liveHint || "—");
           return `
             <div class="m-row" style="cursor:default">
               <div class="m-row-l">
                 <div class="m-row-top">
                   <span class="m-sym">${{esc(base)}}</span>
-                  <span class="m-dir ${{isLong ? "pos" : "neg"}}">${{isLong ? "Long" : "Short"}}</span>
+                  <span class="m-dir ${{m.isLong ? "pos" : "neg"}}">${{m.isLong ? "Long" : "Short"}}</span>
                   <span class="m-tf">${{r.native_leverage}}x ${{esc(r.timeframe)}}</span>
                   ${{r.entry_type === "limit" ? `<span class="tag-outline">Limit</span>` : ""}}
                 </div>
                 <div class="m-sub tnum">
                   <span>${{esc(fmtStrat(r.strategy))}}</span>
                   <span>In ${{fmtPrice(r.entry_price)}}</span>
-                  ${{exitOrNow ? `<span>${{isClosed ? "Out" : "Now"}} ${{fmtPrice(exitOrNow)}}</span>` : ""}}
+                  ${{m.exitOrNow ? `<span>${{m.isClosed ? "Out" : "Now"}} ${{fmtPrice(m.exitOrNow)}}</span>` : ""}}
                 </div>
               </div>
               <div class="m-row-r tnum">
                 <div style="font-size:.86rem">${{fmtStatus(r.status)}}</div>
-                <div class="${{pnlUsd !== null ? (pnlUsd >= 0 ? "pos" : "neg") : (roe >= 0 ? "pos" : "neg")}}" style="font-size:.84rem;font-weight:500;margin-top:2px">
-                  ${{pnlUsd !== null ? `${{pnlUsd >= 0 ? "+" : ""}}$${{pnlUsd.toFixed(2)}}` : (r.status === "OPEN" ? `${{roe >= 0 ? "+" : ""}}${{roe.toFixed(1)}}%` : "—")}}
+                <div class="${{r.status === "PENDING_LIMIT" || r.status === "EXPIRED" ? "faint" : (m.roe >= 0 ? "pos" : "neg")}}" style="font-size:.82rem;font-weight:500;margin-top:2px">
+                  ${{esc(subR)}}
                 </div>
                 <div class="faint" style="font-size:.73rem;margin-top:1px">${{fmtShortTime(r.closed_at || r.created_at)}}</div>
               </div>
@@ -1956,7 +2011,7 @@ def generate_html(payload: Dict) -> str:
         }});
         document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === "view-" + target));
         if (target === "backtest") initCharts(false);
-        if (target === "history") initHistoryChart(false);
+        if (target === "history") {{ renderHistory(); initHistoryChart(false); }}
       }});
     }});
 
@@ -2096,6 +2151,51 @@ def generate_html(payload: Dict) -> str:
       renderHistory();
     }});
 
+    // Real-time 10-second Binance ticker price & ROE updater (pauses when tab hidden)
+    async function refreshLivePrices() {{
+      if (liveFetchBusy || document.hidden) return;
+      const symSet = new Set(["BTCUSDT"]);
+      histRecords.forEach(r => {{
+        if ((r.status === "OPEN" || r.status === "PENDING_LIMIT") && r.symbol) symSet.add(r.symbol);
+      }});
+      cryptoSignals.forEach(s => {{
+        if (s.symbol) symSet.add(s.symbol);
+      }});
+      const syms = [...symSet].filter(s => /^[A-Z0-9]+$/.test(s)).slice(0, 80);
+      if (!syms.length) return;
+
+      liveFetchBusy = true;
+      const qs = encodeURIComponent(JSON.stringify(syms));
+      const urls = [
+        `https://data-api.binance.vision/api/v3/ticker/price?symbols=${{qs}}`,
+        `https://api.binance.com/api/v3/ticker/price?symbols=${{qs}}`
+      ];
+      try {{
+        let arr = null;
+        for (const u of urls) {{
+          try {{
+            const resp = await fetch(u, {{ cache: "no-store" }});
+            if (resp.ok) {{
+              arr = await resp.json();
+              break;
+            }}
+          }} catch (_) {{}}
+        }}
+        if (Array.isArray(arr) && arr.length) {{
+          arr.forEach(item => {{
+            const p = Number(item.price);
+            if (item.symbol && Number.isFinite(p) && p > 0) livePrices[item.symbol] = p;
+          }});
+          liveLastUpdated = new Date();
+          renderTopChrome();
+          if (state.view === "history") renderHistory();
+          else if (state.view === "signals") renderDetail();
+        }}
+      }} finally {{
+        liveFetchBusy = false;
+      }}
+    }}
+
     renderTopChrome();
     syncSizingBar();
     populateStrategySelect();
@@ -2103,6 +2203,12 @@ def generate_html(payload: Dict) -> str:
     renderHistory();
     renderBacktests();
     renderPolymarket();
+
+    refreshLivePrices();
+    setInterval(refreshLivePrices, 10000);
+    document.addEventListener("visibilitychange", () => {{
+      if (!document.hidden) refreshLivePrices();
+    }});
 
     setTimeout(() => location.reload(), {update_min} * 60 * 1000);
   </script>
