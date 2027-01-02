@@ -23,6 +23,9 @@ class MarketData:
     quote_volume_24h: float
     ohlcv: pd.DataFrame
     last_updated: datetime
+    bid_price: float = 0.0
+    ask_price: float = 0.0
+    spread_pct: float = 0.0
 
 
 @dataclass
@@ -38,6 +41,9 @@ class SymbolInfo:
     price_change_24h: float = 0.0
     high_24h: float = 0.0
     low_24h: float = 0.0
+    bid_price: float = 0.0
+    ask_price: float = 0.0
+    spread_pct: float = 0.0
 
 
 def resample_ohlcv(df: pd.DataFrame, rule: str = "4h") -> pd.DataFrame:
@@ -236,6 +242,10 @@ class BinanceClient:
                 last_price = float(t.get("lastPrice", 0))
                 if last_price <= 0:
                     continue
+                bid_price = float(t.get("bidPrice", 0) or 0)
+                ask_price = float(t.get("askPrice", 0) or 0)
+                mid = (bid_price + ask_price) / 2.0 if (bid_price > 0 and ask_price >= bid_price) else 0.0
+                spread_pct = ((ask_price - bid_price) / mid * 100.0) if mid > 0 else 0.0
                 tickers.append(
                     SymbolInfo(
                         symbol=sym,
@@ -249,6 +259,9 @@ class BinanceClient:
                         price_change_24h=float(t.get("priceChange", 0)),
                         high_24h=float(t.get("highPrice", 0)),
                         low_24h=float(t.get("lowPrice", 0)),
+                        bid_price=bid_price,
+                        ask_price=ask_price,
+                        spread_pct=round(spread_pct, 4),
                     )
                 )
             except (ValueError, TypeError):
@@ -390,6 +403,9 @@ class BinanceClient:
                 return None
 
             ticker_info = self._ticker_map.get(symbol)
+            bid_price = 0.0
+            ask_price = 0.0
+            spread_pct = 0.0
             if ticker_info is None:
                 try:
                     raw = await self._fetch(session, "/api/v3/ticker/24hr", {"symbol": symbol})
@@ -398,6 +414,10 @@ class BinanceClient:
                     price_change_pct = float(raw["priceChangePercent"])
                     volume_24h = float(raw["volume"])
                     quote_volume_24h = float(raw["quoteVolume"])
+                    bid_price = float(raw.get("bidPrice", 0) or 0)
+                    ask_price = float(raw.get("askPrice", 0) or 0)
+                    mid = (bid_price + ask_price) / 2.0 if (bid_price > 0 and ask_price >= bid_price) else 0.0
+                    spread_pct = round(((ask_price - bid_price) / mid * 100.0), 4) if mid > 0 else 0.0
                 except Exception:
                     last_price = float(df["close"].iloc[-1])
                     prev_24 = float(df["close"].iloc[-25]) if len(df) > 25 else last_price
@@ -411,6 +431,9 @@ class BinanceClient:
                 price_change_pct = ticker_info.price_change_pct_24h
                 volume_24h = ticker_info.volume_24h
                 quote_volume_24h = ticker_info.quote_volume_24h
+                bid_price = ticker_info.bid_price
+                ask_price = ticker_info.ask_price
+                spread_pct = ticker_info.spread_pct
 
             data = MarketData(
                 symbol=symbol,
@@ -422,6 +445,9 @@ class BinanceClient:
                 quote_volume_24h=quote_volume_24h,
                 ohlcv=df,
                 last_updated=datetime.now(timezone.utc),
+                bid_price=bid_price,
+                ask_price=ask_price,
+                spread_pct=spread_pct,
             )
 
             self.cache.set(cache_key, data)

@@ -233,7 +233,7 @@ class FuturesCalculator:
             aggressive_leverage = min(50, max_safe_leverage)
         elif leverage_class == "sniper_20x_35x" or sniper_mode:
             lev_cap = self.sniper_max_leverage
-            risk_capped_lev = max(1, int(0.35 / max(sl_distance, 1e-4)))
+            risk_capped_lev = max(1, int(0.30 / max(sl_distance, 1e-4)))
             suggested_leverage = min(max(1, risk_capped_lev), max(1, int(max_safe_leverage * 0.65)), lev_cap)
             aggressive_leverage = min(max(suggested_leverage, int(max_safe_leverage * 0.85)), lev_cap)
         else:

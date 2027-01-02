@@ -51,10 +51,13 @@ class AlertNotifier:
         for sig in signals:
             if sig.strategy == "polymarket_arb":
                 continue
+            status = sig.metadata.get("setup_status")
+            if status is not None and status != "VALID_SETUP":
+                continue
             conf_meta = sig.metadata.get("confluence", {})
-            conf_count = conf_meta.get("count", 1)
+            conf_count = conf_meta.get("independent_count", conf_meta.get("count", 1))
 
-            if sig.confidence < self.min_confidence and conf_count < 2:
+            if sig.confidence < self.min_confidence:
                 continue
             if self.require_confluence and conf_count < 2:
                 continue

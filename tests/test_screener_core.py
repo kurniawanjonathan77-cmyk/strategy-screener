@@ -11,6 +11,7 @@ import pandas as pd
 
 from src.alerts.notifier import AlertNotifier
 from src.analysis.full_ta import summarize_full_ta
+from src.analysis.scoring import evaluate_and_calibrate_signal
 from src.backtest.engine import WalkForwardBacktest
 from src.backtest.metrics import (
     calculate_metrics,
@@ -546,6 +547,137 @@ class TestCoreFixes(unittest.TestCase):
         self.assertGreater(paper["current_balance_usd"], 11.0)
         self.assertEqual(paper["non_loss_rate_pct"], 100.0)
         self.assertGreaterEqual(len(paper["equity_curve"]), 3)
+
+    def test_ena_counter_trend_strong_sell_cannot_score_high_or_pass_valid(self):
+        """Regression guard: exact ENAUSDT counter-trend Strong Sell case must NEVER score 91% or pass VALID_SETUP."""
+        cfg = make_test_config()
+        cfg["futures"]["max_leverage"] = 25
+        cfg["futures"]["max_sl_margin_risk_pct"] = 0.25
+        cfg["screening"] = {
+            "gates": {
+                "min_rr": 1.50,
+                "min_profit_factor": 1.20,
+                "min_backtest_trades_1h": 15,
+                "min_volume_24h_usd": 15_000_000.0,
+                "max_spread_pct": 0.25,
+                "max_adverse_funding_8h_pct": 0.05,
+                "min_valid_confidence_score": 65,
+                "min_watchlist_confidence_score": 45,
+            }
+        }
+        t0 = datetime(2027, 1, 2, 10, 52, tzinfo=timezone.utc)
+        ena_sig = Signal(
+            symbol="ENAUSDT",
+            strategy="mean_reversion",
+            direction="long",
+            entry_price=0.1134,
+            stop_loss=0.108326,
+            take_profit=0.121385,
+            confidence=0.82,
+            risk_reward=1.57,
+            timestamp=t0,
+            metadata={"timeframe": "1h", "reasons": ["RSI reversal (2->10)", "BB lower bounce (pct=0.12)", "Z-score snap (-1.54)"]},
+        )
+        enriched = add_futures_to_signal(
+            ena_sig.to_dict(), cfg, portfolio_value=10.0,
+            live_funding_rate=0.000025, open_interest_usd=34_014_108.46, funding_source="live:hyperliquid"
+        )
+        ena_sig.metadata.update(enriched["metadata"])
+
+        res = evaluate_and_calibrate_signal(
+            signal=ena_sig,
+            config=cfg,
+            market_regime={"regime": "RISK-OFF (BEAR)", "btc_price": 47164.96, "btc_24h_pct": -4.87, "tf_4h": "bearish", "tf_1d": "bearish"},
+            mtf_eval={"tf_4h": "bearish", "tf_1d": "neutral", "alignment": "counter_4h"},
+            full_ta={"score": 18, "rating": "Strong Sell", "structure": {"wyckoff": "none", "divergence": "none", "bos": "none", "candle_pattern": "none"}},
+            bt_info={"win_rate": 0.3871, "non_loss_rate": 0.56, "profit_factor": 1.40, "expectancy": 0.0048, "total_trades": 31},
+            futures_meta=ena_sig.metadata["futures"],
+            symbol_stats={"quote_volume_24h": 44_145_316.95, "spread_pct": 0.08},
+            agreeing_strategies=["mean_reversion", "smart_ta_confluence"],
+        )
+
+        # Must be heavily penalized, capped <= 45, and rejected as NO_TRADE!
+        self.assertLessEqual(res["confidence_score"], 45)
+        self.assertEqual(res["setup_status"], "NO_TRADE")
+        self.assertEqual(res["independent_confluence"], 1)  # Correlated MR pair NOT double-counted
+        self.assertIn("regime_mtf_alignment", [g["gate"] for g in res["failed_gates"]])
+
+        # Tracker must NOT admit NO_TRADE signals into $10 paper journal
+        ena_sig.confidence = res["confidence"]
+        ena_sig.metadata["setup_status"] = res["setup_status"]
+        tracker = LiveHistoryTracker(cfg)
+        recs, added = tracker.record_new_signals([], [ena_sig], now=t0)
+        self.assertEqual(added, 0)
+        self.assertEqual(len(recs), 0)
+
+    def test_valid_setup_watchlist_and_bad_signal_sanity_gates(self):
+        """Sanity checks: high confidence ONLY when all gates pass; Watchlist vs NO_TRADE separation."""
+        cfg = make_test_config()
+        cfg["futures"]["max_leverage"] = 25
+        cfg["futures"]["max_sl_margin_risk_pct"] = 0.25
+        cfg["screening"] = {"gates": {"min_rr": 1.50, "min_profit_factor": 1.20, "min_backtest_trades_1h": 15, "min_valid_confidence_score": 65}}
+        t0 = datetime(2027, 1, 2, 12, 0, tzinfo=timezone.utc)
+
+        # 1) Clean aligned VALID_SETUP with full evidence
+        good_sig = Signal(
+            symbol="SOLUSDT", strategy="high_lev_sniper", direction="long",
+            entry_price=150.0, stop_loss=147.9, take_profit=153.9,
+            confidence=0.70, risk_reward=1.86, timestamp=t0,
+            metadata={"timeframe": "15m", "sniper_mode": True, "leverage_class": "sniper_20x_35x", "taker_buy_ratio": 0.62, "volume_ratio": 1.6, "reasons": ["15m impulse z=+1.8", "Taker buy 62%"]},
+        )
+        good_sig.metadata.update(add_futures_to_signal(
+            good_sig.to_dict(), cfg, portfolio_value=10.0,
+            live_funding_rate=0.00008, open_interest_usd=210_000_000.0, funding_source="live:hyperliquid"
+        )["metadata"])
+
+        valid_res = evaluate_and_calibrate_signal(
+            signal=good_sig, config=cfg,
+            market_regime={"regime": "RISK-ON (BULL)", "btc_price": 95000.0, "btc_24h_pct": 2.4, "tf_4h": "bullish", "tf_1d": "bullish"},
+            mtf_eval={"tf_4h": "bullish", "tf_1d": "bullish", "alignment": "aligned_all"},
+            full_ta={"score": 76, "rating": "Strong Buy", "structure": {"wyckoff": "none", "divergence": "none", "bos": "bullish_bos", "candle_pattern": "bullish_engulfing"}},
+            bt_info={"win_rate": 0.48, "non_loss_rate": 0.66, "profit_factor": 1.68, "expectancy": 0.0052, "total_trades": 28},
+            futures_meta=good_sig.metadata["futures"],
+            symbol_stats={"quote_volume_24h": 420_000_000.0, "spread_pct": 0.02},
+            agreeing_strategies=["high_lev_sniper", "mean_reversion"],
+        )
+        self.assertEqual(valid_res["setup_status"], "VALID_SETUP")
+        self.assertGreaterEqual(valid_res["confidence_score"], 78)
+        self.assertEqual(valid_res["failed_gates"], [])
+        plan = valid_res["trade_plan"]
+        self.assertEqual([r["margin_usd"] for r in plan["margin_sizing"]], [2.0, 5.0, 10.0, 50.0])
+        self.assertLess(plan["stop_loss"], plan["entry_price"])
+        self.assertLess(plan["entry_price"], plan["tp1"])
+        self.assertLess(plan["tp1"], plan["tp2"])
+        self.assertGreaterEqual(len(plan["cancel_conditions"]), 3)
+
+        # 2) Same strong setup but insufficient backtest sample (8 trades < 12) -> WATCHLIST (capped <= 59)
+        watch_res = evaluate_and_calibrate_signal(
+            signal=good_sig, config=cfg,
+            market_regime={"regime": "RISK-ON (BULL)", "btc_price": 95000.0, "btc_24h_pct": 2.4, "tf_4h": "bullish", "tf_1d": "bullish"},
+            mtf_eval={"tf_4h": "bullish", "tf_1d": "bullish", "alignment": "aligned_all"},
+            full_ta={"score": 76, "rating": "Strong Buy", "structure": {"wyckoff": "none", "divergence": "none", "bos": "bullish_bos", "candle_pattern": "none"}},
+            bt_info={"win_rate": 0.50, "non_loss_rate": 0.62, "profit_factor": 1.55, "expectancy": 0.0040, "total_trades": 8},
+            futures_meta=good_sig.metadata["futures"],
+            symbol_stats={"quote_volume_24h": 420_000_000.0, "spread_pct": 0.02},
+            agreeing_strategies=["high_lev_sniper"],
+        )
+        self.assertEqual(watch_res["setup_status"], "WATCHLIST")
+        self.assertLessEqual(watch_res["confidence_score"], 59)
+        self.assertEqual([g["gate"] for g in watch_res["failed_gates"]], ["backtest_sample"])
+
+        # 3) Negative backtest PF (0.85) -> ALWAYS NO_TRADE
+        bad_bt_res = evaluate_and_calibrate_signal(
+            signal=good_sig, config=cfg,
+            market_regime={"regime": "RISK-ON (BULL)", "btc_price": 95000.0, "btc_24h_pct": 2.4, "tf_4h": "bullish", "tf_1d": "bullish"},
+            mtf_eval={"tf_4h": "bullish", "tf_1d": "bullish", "alignment": "aligned_all"},
+            full_ta={"score": 76, "rating": "Strong Buy", "structure": {}},
+            bt_info={"win_rate": 0.30, "non_loss_rate": 0.42, "profit_factor": 0.85, "expectancy": -0.0030, "total_trades": 25},
+            futures_meta=good_sig.metadata["futures"],
+            symbol_stats={"quote_volume_24h": 420_000_000.0, "spread_pct": 0.02},
+            agreeing_strategies=["high_lev_sniper"],
+        )
+        self.assertEqual(bad_bt_res["setup_status"], "NO_TRADE")
+        self.assertLessEqual(bad_bt_res["confidence_score"], 35)
 
 
 if __name__ == "__main__":

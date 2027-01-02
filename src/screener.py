@@ -11,6 +11,7 @@ from loguru import logger
 
 from src.alerts.notifier import AlertNotifier
 from src.analysis.full_ta import summarize_full_ta
+from src.analysis.scoring import evaluate_and_calibrate_signal
 from src.backtest.engine import run_symbol_backtest
 from src.dashboard.generate import generate_dashboard
 from src.data.binance import BinanceClient
@@ -57,7 +58,9 @@ class StrategyScreener:
         self.strategies = self._init_strategies()
 
         # Results storage
-        self.all_signals: List[Signal] = []
+        self.all_signals: List[Signal] = []          # Strictly VALID_SETUP crypto + Polymarket
+        self.watchlist_signals: List[Signal] = []    # WATCHLIST (borderline / unconfirmed setups)
+        self.rejected_signals: List[Signal] = []     # NO_TRADE audit log (explicit failed gates)
         self.all_backtests: List[Dict] = []
         self.discovered_symbols: Set[str] = set()
         self.market_regime: Dict = {}
@@ -191,6 +194,8 @@ class StrategyScreener:
             discovered_count=len(self.discovered_symbols),
             live_futures_count=len(self.live_futures.snapshots),
             history_data=history_data,
+            watchlist=self.watchlist_signals,
+            rejected=self.rejected_signals,
         )
 
         # 7. Save summary JSON
@@ -293,6 +298,9 @@ class StrategyScreener:
                     self.symbol_24h_stats[symbol] = {
                         "price_change_pct_24h": round(float(data.price_change_pct_24h), 2),
                         "quote_volume_24h": round(float(data.quote_volume_24h), 2),
+                        "bid_price": float(getattr(data, "bid_price", 0.0)),
+                        "ask_price": float(getattr(data, "ask_price", 0.0)),
+                        "spread_pct": round(float(getattr(data, "spread_pct", 0.0)), 4),
                         "source": "binance",
                     }
 
@@ -450,11 +458,10 @@ class StrategyScreener:
         market_data_5m: Dict[str, pd.DataFrame],
         pm_markets: List,
     ):
-        """Generate current signals across 1h (5x-15x), 15m (20x-35x), and 5m (50x Scalp & 100x Limit)."""
+        """Generate, calibrate (0-100 evidence score), and classify signals into VALID_SETUP / WATCHLIST / NO_TRADE."""
         screening_cfg = self.config["screening"]
         mtf_enabled = self.config.get("multi_timeframe", {}).get("enabled", True)
         futures_cfg = self.config.get("futures", {})
-        positive_bt_only = bool(screening_cfg.get("positive_backtest_only", False))
 
         # Precompute MTF context & Full 20+ Indicator TA Consensus per symbol once
         mtf_cache: Dict[str, Dict] = {}
@@ -468,10 +475,8 @@ class StrategyScreener:
                 except Exception as e:
                     logger.debug(f"Full TA summary error for {symbol}: {e}")
 
-        # Backtest lookup map + strategy-level aggregate edge
+        # Backtest lookup map
         bt_map: Dict[tuple, Dict] = {}
-        strat_pf_acc: Dict[str, List[float]] = defaultdict(list)
-        strat_exp_acc: Dict[str, List[float]] = defaultdict(list)
         for bt in self.all_backtests:
             ov = bt["overall"]
             bt_map[(bt["strategy"], bt["symbol"])] = {
@@ -485,140 +490,26 @@ class StrategyScreener:
                 "passes_filters": bt.get("passes_filters", False),
                 "leverage_sim": bt.get("leverage_sim", {}),
             }
-            if ov.get("total_trades", 0) >= 3:
-                strat_pf_acc[bt["strategy"]].append(float(ov["profit_factor"]))
-                strat_exp_acc[bt["strategy"]].append(float(ov["expectancy"]))
 
-        strat_avg_pf = {k: sum(v) / len(v) for k, v in strat_pf_acc.items() if v}
-        strat_avg_exp = {k: sum(v) / len(v) for k, v in strat_exp_acc.items() if v}
+        # Step A: Collect raw candidate signals with full context (no cosmetic confidence hacks!)
+        raw_candidates: List[tuple] = []
 
-        # Macro BTC Regime Gate (prevents 30+ altcoin LONGS getting wiped out during BTC dumps!)
-        enforce_btc_gate = bool(screening_cfg.get("enforce_btc_regime_gate", True))
-        btc_regime_str = str(self.market_regime.get("regime", "")).upper()
-        btc_24h = float(self.market_regime.get("btc_24h_pct", 0.0))
-        btc_1d = str(self.market_regime.get("tf_1d", "neutral"))
-        btc_4h = str(self.market_regime.get("tf_4h", "neutral"))
-        btc_bearish = (
-            ("BEAR" in btc_regime_str)
-            or (btc_1d == "bearish" and btc_24h <= -1.2)
-            or (btc_24h <= -2.5)
-        )
-        btc_strong_bull = (
-            ("RISK-ON" in btc_regime_str and btc_24h >= 1.5)
-            or (btc_1d == "bullish" and btc_4h == "bullish" and btc_24h >= 2.0)
-        )
-        is_chop = "CHOP" in btc_regime_str or "SIDEWAYS" in btc_regime_str
-
-        raw_crypto_signals: List[Signal] = []
-
-        def _enrich_and_collect(symbol: str, strategy_name: str, signal: Signal, timeframe: str):
+        def _collect_raw(symbol: str, strategy_name: str, signal: Signal, timeframe: str):
             stats_24h = self.symbol_24h_stats.get(symbol, {})
-            coin_chg_24h = float(stats_24h.get("price_change_pct_24h", 0.0))
-            is_mr = strategy_name in ("mean_reversion", "mean_reversion_scalp", "smart_ta_confluence")
-
             mtf_eval = None
             if mtf_enabled and symbol in mtf_cache:
                 mtf_eval = evaluate_mtf_alignment(signal.direction, strategy_name, mtf_cache[symbol])
-                # Hard MTF gate for intraday momentum/scalp (never fight both 4h & 1d)
-                if (not is_mr) and mtf_eval.get("alignment") == "counter_trend":
-                    return
-                signal.confidence = max(0.1, min(0.90, signal.confidence + mtf_eval["confidence_adj"]))
                 signal.metadata["mtf"] = mtf_eval
 
-            # Strategy-Specific Macro BTC Regime Gate (regime-detection-and-adaptation):
-            # - 1h Mean Reversion thrives on normal -2% to -5% dips; only halt Longs in severe panic (<= -6%)
-            #   and halt Shorts in strong parabolic breakouts (>= +4%).
-            # - 15m/5m Orderflow Momentum must align with BTC regime unless coin is a strong relative outperformer.
-            if enforce_btc_gate:
-                coin_4h = (mtf_eval or {}).get("tf_4h", "neutral")
-                coin_1d = (mtf_eval or {}).get("tf_1d", "neutral")
-                if is_mr:
-                    if signal.direction == "long" and btc_24h <= -6.0:
-                        return
-                    if signal.direction == "short" and btc_24h >= 4.0:
-                        return
-                else:
-                    if btc_bearish and signal.direction == "long":
-                        strong_outperformer = (
-                            (coin_chg_24h >= btc_24h + 4.0)
-                            and coin_4h == "bullish"
-                            and coin_1d == "bullish"
-                        )
-                        if not strong_outperformer:
-                            return
-                    elif btc_strong_bull and signal.direction == "short":
-                        strong_underperformer = (
-                            (coin_chg_24h <= btc_24h - 4.0)
-                            and coin_4h == "bearish"
-                            and coin_1d == "bearish"
-                        )
-                        if not strong_underperformer:
-                            return
-
-            # Funding Rate Crowding Filter (crypto-specific-strategy-pitfalls):
-            # Block crowded longs (> +0.05%/8h) and crowded shorts (< -0.05%/8h)
-            live_fut = self.live_futures.get(symbol)
-            if live_fut is not None:
-                fr = float(live_fut.funding_rate_8h)
-                if signal.direction == "long" and fr > 0.0005:
-                    return
-                if signal.direction == "short" and fr < -0.0005:
-                    return
-
-            # Attach Full 20+ Indicator TA & Market Structure Consensus
-            # Note: Mean-reversion Longs are intentionally oversold (low TA score), so only apply
-            # directional TA veto to momentum/trend strategies!
             ta_summary = full_ta_cache.get(symbol)
             if ta_summary:
                 signal.metadata["full_ta"] = ta_summary
-                ta_score = int(ta_summary.get("score", 50))
-                if is_mr:
-                    if signal.direction == "long" and ta_score <= 35:
-                        signal.confidence = min(0.90, signal.confidence + 0.03)
-                    elif signal.direction == "short" and ta_score >= 65:
-                        signal.confidence = min(0.90, signal.confidence + 0.03)
-                else:
-                    if signal.direction == "long":
-                        if ta_score >= 65:
-                            signal.confidence = min(0.90, signal.confidence + 0.04)
-                        elif ta_score <= 38:
-                            return  # Never fire momentum LONG when 20+ TA consensus is clearly bearish
-                    elif signal.direction == "short":
-                        if ta_score <= 35:
-                            signal.confidence = min(0.90, signal.confidence + 0.04)
-                        elif ta_score >= 62:
-                            return  # Never fire momentum SHORT when 20+ TA consensus is clearly bullish
 
-            # Positive Backtest Edge Gate + Honest Confidence Calibration
             bt_info = bt_map.get((strategy_name, symbol), {})
             bt_trades = int(bt_info.get("total_trades", 0))
             bt_exp = float(bt_info.get("expectancy", 0.0))
             bt_pf = float(bt_info.get("profit_factor", 0.0))
-            is_bt_positive = bool(bt_trades >= 4 and bt_exp > 0.0 and bt_pf >= 1.08)
-
-            if bt_trades >= 4:
-                if positive_bt_only and not is_bt_positive:
-                    return
-                if is_bt_positive:
-                    if bt_pf >= 1.5:
-                        signal.confidence = min(0.90, signal.confidence + 0.05)
-                    elif bt_pf >= 1.15:
-                        signal.confidence = min(0.86, signal.confidence + 0.02)
-                else:
-                    signal.confidence = min(signal.confidence, 0.54)
-            else:
-                # No per-pair history: check strategy-wide edge & cap confidence honestly
-                if positive_bt_only and strat_avg_exp.get(strategy_name, 0.0) < -0.0015:
-                    return
-                signal.confidence = min(signal.confidence, 0.72)
-
-            if is_chop and not is_mr:
-                signal.confidence = min(signal.confidence, 0.78)
-
-            if signal.confidence < screening_cfg["min_confidence"]:
-                return
-            if signal.risk_reward < screening_cfg["min_risk_reward"]:
-                return
+            is_bt_positive = bool(bt_trades >= 12 and bt_exp > 0.0 and bt_pf > 1.20)
 
             signal.metadata["timeframe"] = signal.metadata.get("timeframe", timeframe)
             signal.metadata["backtest"] = bt_info
@@ -626,11 +517,13 @@ class StrategyScreener:
             signal.metadata["source"] = stats_24h.get("source", "binance")
             signal.metadata["change_24h_pct"] = stats_24h.get("price_change_pct_24h", 0.0)
             signal.metadata["volume_24h_usd"] = stats_24h.get("quote_volume_24h", 0.0)
+            signal.metadata["spread_pct"] = stats_24h.get("spread_pct", 0.0)
             signal.metadata["position_size_pct"] = screening_cfg.get("default_position_size_pct", 0.02)
 
+            live_fut = self.live_futures.get(symbol)
             if futures_cfg.get("enabled", False):
                 signal_dict = signal.to_dict()
-                portfolio_value = float(futures_cfg.get("portfolio_value_usdt", 1000.0))
+                portfolio_value = float(futures_cfg.get("portfolio_value_usdt", 10.0))
                 signal_dict = add_futures_to_signal(
                     signal_dict,
                     self.config,
@@ -641,7 +534,7 @@ class StrategyScreener:
                 )
                 signal.metadata.update(signal_dict["metadata"])
 
-            raw_crypto_signals.append(signal)
+            raw_candidates.append((signal, mtf_eval, ta_summary, bt_info, stats_24h))
 
         # 1h strategies (5x-15x Swing/Intraday)
         for symbol, df in market_data_1h.items():
@@ -653,7 +546,7 @@ class StrategyScreener:
                 try:
                     sig = strategy.generate_signal(df, symbol)
                     if sig:
-                        _enrich_and_collect(symbol, strategy_name, sig, "1h")
+                        _collect_raw(symbol, strategy_name, sig, "1h")
                 except Exception as e:
                     logger.error(f"Signal error {strategy_name}/{symbol}: {e}")
 
@@ -661,12 +554,12 @@ class StrategyScreener:
         if "high_lev_sniper" in self.strategies:
             sniper_strat = self.strategies["high_lev_sniper"]
             for symbol, df_15m in market_data_15m.items():
-                if len(df_15m) < 70:
+                if len(df_15m) < 80:
                     continue
                 try:
                     sig = sniper_strat.generate_signal(df_15m, symbol)
                     if sig:
-                        _enrich_and_collect(symbol, "high_lev_sniper", sig, "15m")
+                        _collect_raw(symbol, "high_lev_sniper", sig, "15m")
                 except Exception as e:
                     logger.error(f"Signal error high_lev_sniper/{symbol}: {e}")
 
@@ -686,7 +579,7 @@ class StrategyScreener:
                 try:
                     sig = s50.generate_signal(df_5m, symbol, live_scan=True)
                     if sig:
-                        _enrich_and_collect(symbol, "scalp_50x", sig, "5m")
+                        _collect_raw(symbol, "scalp_50x", sig, "5m")
                 except Exception as e:
                     logger.error(f"Signal error scalp_50x/{symbol}: {e}")
 
@@ -700,26 +593,59 @@ class StrategyScreener:
                 try:
                     sig = s100.generate_signal(df_5m, symbol, live_scan=True)
                     if sig:
-                        _enrich_and_collect(symbol, "ultra_100x", sig, "5m")
+                        _collect_raw(symbol, "ultra_100x", sig, "5m")
                 except Exception as e:
                     logger.error(f"Signal error ultra_100x/{symbol}: {e}")
 
-        # Cross-Strategy Confluence Scoring
+        # Step B: Group agreeing strategies per (symbol, direction) BEFORE evidence calibration
         grouped = defaultdict(list)
-        for sig in raw_crypto_signals:
+        for sig, _, _, _, _ in raw_candidates:
             grouped[(sig.symbol, sig.direction)].append(sig.strategy)
 
-        for sig in raw_crypto_signals:
+        # Step C: Evidence-Calibrated Scoring (0-100) + Hard Gates -> VALID_SETUP / WATCHLIST / NO_TRADE
+        valid_crypto: List[Signal] = []
+        watchlist_crypto: List[Signal] = []
+        rejected_crypto: List[Signal] = []
+
+        for sig, mtf_eval, ta_summary, bt_info, stats_24h in raw_candidates:
             agreeing = sorted(set(grouped[(sig.symbol, sig.direction)]))
-            count = len(agreeing)
-            if count >= 2:
-                boost = min(0.15, (count - 1) * 0.05)
-                sig.confidence = min(0.98, sig.confidence + boost)
+            eval_res = evaluate_and_calibrate_signal(
+                signal=sig,
+                config=self.config,
+                market_regime=self.market_regime,
+                mtf_eval=mtf_eval,
+                full_ta=ta_summary,
+                bt_info=bt_info,
+                futures_meta=sig.metadata.get("futures"),
+                symbol_stats=stats_24h,
+                agreeing_strategies=agreeing,
+            )
+
+            sig.confidence = eval_res["confidence"]
+            sig.risk_reward = eval_res["net_rr"]
+            sig.metadata["setup_status"] = eval_res["setup_status"]
+            sig.metadata["confidence_score"] = eval_res["confidence_score"]
+            sig.metadata["confidence_grade"] = eval_res["confidence_grade"]
+            sig.metadata["confidence_breakdown"] = eval_res["confidence_breakdown"]
+            sig.metadata["trade_plan"] = eval_res["trade_plan"]
+            sig.metadata["failed_gates"] = eval_res["failed_gates"]
+            sig.metadata["passed_gates"] = eval_res["passed_gates"]
+            sig.metadata["slippage_est_pct"] = eval_res["slippage_est_pct"]
+            sig.metadata["spread_pct"] = eval_res["spread_pct"]
             sig.metadata["confluence"] = {
-                "count": count,
+                "count": len(agreeing),
+                "independent_count": eval_res["independent_confluence"],
                 "strategies": agreeing,
-                "is_confluent": count >= 2,
+                "is_confluent": eval_res["independent_confluence"] >= 2,
             }
+
+            status = eval_res["setup_status"]
+            if status == "VALID_SETUP":
+                valid_crypto.append(sig)
+            elif status == "WATCHLIST":
+                watchlist_crypto.append(sig)
+            else:
+                rejected_crypto.append(sig)
 
         # Polymarket mispricing signals
         pm_signals: List[Signal] = []
@@ -735,10 +661,11 @@ class StrategyScreener:
                 entry_price=first_price,
                 stop_loss=max(0.01, first_price * 0.98),
                 take_profit=min(0.99, first_price * 1.02),
-                confidence=min(0.95, 0.5 + misprice["edge_pct"] / 10.0),
+                confidence=min(0.90, 0.55 + misprice["edge_pct"] / 12.0),
                 risk_reward=1.0,
                 timestamp=datetime.now(timezone.utc),
                 metadata={
+                    "setup_status": "VALID_SETUP",
                     "market_question": market.question,
                     "slug": market.slug,
                     "outcomes": misprice["outcomes"],
@@ -752,55 +679,44 @@ class StrategyScreener:
             )
             pm_signals.append(signal)
 
-        # Rank crypto signals: boost positive backtest, confluence, MTF alignment, and high-lev sniper
-        def _rank_key(s: Signal) -> float:
-            conf_count = s.metadata.get("confluence", {}).get("count", 1)
-            bt_exp = s.metadata.get("backtest", {}).get("expectancy", 0.0)
-            mtf_align = s.metadata.get("mtf", {}).get("alignment", "neutral")
-            mtf_mult = 1.1 if mtf_align == "aligned_all" else 1.05 if mtf_align == "aligned_4h" else 1.0
-            bt_mult = 1.12 if s.metadata.get("positive_backtest", False) else 0.95
-            return (
-                s.confidence
-                * (1.0 + 0.18 * (conf_count - 1))
-                * (1.0 + max(bt_exp, 0.0) * 5.0)
-                * mtf_mult
-                * bt_mult
-            )
+        # Rank strictly by calibrated evidence score -> net R:R -> backtest PF
+        def _rank_key(s: Signal) -> tuple:
+            score = int(s.metadata.get("confidence_score", int(s.confidence * 100)))
+            bt_pf = float(s.metadata.get("backtest", {}).get("profit_factor", 0.0))
+            indep = int(s.metadata.get("confluence", {}).get("independent_count", 1))
+            return (score, indep, float(s.risk_reward), bt_pf)
 
-        raw_crypto_signals.sort(key=_rank_key, reverse=True)
-        top_n = int(screening_cfg.get("top_n", 65))
+        valid_crypto.sort(key=_rank_key, reverse=True)
+        watchlist_crypto.sort(key=_rank_key, reverse=True)
+        rejected_crypto.sort(key=_rank_key, reverse=True)
 
-        # Guarantee balanced representation across all 4 leverage classes so 50x & 100x setups
-        # are never drowned out by 1h swing signals
-        selected_crypto: List[Signal] = []
-        seen_ids = set()
-        for cls_name, quota in (("ultra_100x", 12), ("scalp_50x", 14), ("sniper_20x_35x", 14)):
-            picked = [s for s in raw_crypto_signals if s.metadata.get("leverage_class") == cls_name][:quota]
-            for s in picked:
-                key_id = (s.symbol, s.strategy, s.direction)
-                if key_id not in seen_ids:
-                    seen_ids.add(key_id)
-                    selected_crypto.append(s)
+        top_n = int(screening_cfg.get("top_n", 50))
+        # Deduplicate per (symbol, direction, leverage_class) keeping highest calibrated score
+        def _dedupe(items: List[Signal], limit: int) -> List[Signal]:
+            out: List[Signal] = []
+            seen = set()
+            for item in items:
+                key_id = (item.symbol, item.direction, item.metadata.get("leverage_class", "swing_5x_15x"))
+                if key_id in seen:
+                    continue
+                seen.add(key_id)
+                out.append(item)
+                if len(out) >= limit:
+                    break
+            return out
 
-        for s in raw_crypto_signals:
-            if len(selected_crypto) >= top_n:
-                break
-            key_id = (s.symbol, s.strategy, s.direction)
-            if key_id not in seen_ids:
-                seen_ids.add(key_id)
-                selected_crypto.append(s)
+        selected_valid = _dedupe(valid_crypto, top_n)
+        self.watchlist_signals = _dedupe(watchlist_crypto, 30)
+        self.rejected_signals = _dedupe(rejected_crypto, 20)
+        self.all_signals = selected_valid + pm_signals[:15]
 
-        selected_crypto.sort(key=_rank_key, reverse=True)
-        self.all_signals = selected_crypto + pm_signals[:15]
-
-        sniper_count = sum(1 for s in selected_crypto if s.strategy == "high_lev_sniper")
-        s50_count = sum(1 for s in selected_crypto if s.strategy == "scalp_50x")
-        s100_count = sum(1 for s in selected_crypto if s.strategy == "ultra_100x")
-        confluent_pairs = sum(1 for k, v in grouped.items() if len(set(v)) >= 2)
+        sniper_count = sum(1 for s in selected_valid if s.strategy == "high_lev_sniper")
+        s50_count = sum(1 for s in selected_valid if s.strategy == "scalp_50x")
         logger.info(
-            f"Generated {len(self.all_signals)} signals "
-            f"({len(selected_crypto)} crypto [15m sniper: {sniper_count}, 5m 50x: {s50_count}, 5m 100x limit: {s100_count}], "
-            f"{len(pm_signals[:15])} polymarket, {confluent_pairs} confluent pairs)"
+            f"Calibrated {len(raw_candidates)} candidates -> "
+            f"VALID_SETUP: {len(selected_valid)} (15m sniper: {sniper_count}, 5m 50x: {s50_count}) | "
+            f"WATCHLIST: {len(self.watchlist_signals)} | NO_TRADE: {len(self.rejected_signals)} | "
+            f"Polymarket: {len(pm_signals[:15])}"
         )
 
     def _save_json_output(self):
@@ -871,6 +787,8 @@ class StrategyScreener:
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 "market_regime": self.market_regime,
                 "total_signals": len(self.all_signals),
+                "total_watchlist": len(self.watchlist_signals),
+                "total_no_trade": len(self.rejected_signals),
                 "total_backtests": len(self.all_backtests),
                 "discovered_symbols": len(self.discovered_symbols),
                 "live_futures_pairs": len(self.live_futures.snapshots),

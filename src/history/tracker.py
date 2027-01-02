@@ -194,7 +194,7 @@ class LiveHistoryTracker:
         self.config = config
         hist_cfg = config.get("history", {})
         self.enabled = bool(hist_cfg.get("enabled", True))
-        self.schema_version = int(hist_cfg.get("schema_version", 3))
+        self.schema_version = int(hist_cfg.get("schema_version", 4))
         self.local_path = Path(hist_cfg.get("local_path", "data/history/history.json"))
         self.remote_url = str(
             hist_cfg.get(
@@ -558,6 +558,10 @@ class LiveHistoryTracker:
 
             cls = sig.metadata.get("leverage_class") or sig.metadata.get("futures", {}).get("leverage_class", "swing_5x_15x")
             meta = sig.metadata or {}
+            # Only VALID_SETUP signals (never WATCHLIST or NO_TRADE) enter automated $10 paper journal
+            setup_status = meta.get("setup_status")
+            if setup_status is not None and setup_status != "VALID_SETUP":
+                continue
             # Skip experimental setups (e.g., 100x limit) from automated $10 paper journal
             if self.exclude_experimental and (meta.get("experimental") or sig.strategy == "ultra_100x"):
                 continue
@@ -606,8 +610,22 @@ class LiveHistoryTracker:
             conf_at_entry = meta.get("confluence") or {}
             reg = market_regime or {}
 
+            plan_at_entry = meta.get("trade_plan") or {}
+            cb_at_entry = meta.get("confidence_breakdown") or {}
             analysis_snapshot = {
+                "setup_status": meta.get("setup_status", "VALID_SETUP"),
+                "confidence_score": meta.get("confidence_score", int(round(float(sig.confidence) * 100))),
+                "confidence_grade": meta.get("confidence_grade", ""),
+                "confidence_breakdown": cb_at_entry,
                 "reasons": list(meta.get("reasons") or [])[:8],
+                "entry_range": plan_at_entry.get("entry_range"),
+                "tp1": plan_at_entry.get("tp1"),
+                "tp2": plan_at_entry.get("tp2", round_price(tp)),
+                "net_rr": plan_at_entry.get("net_rr", round(float(sig.risk_reward), 2)),
+                "slippage_est_pct": meta.get("slippage_est_pct", 0.0),
+                "spread_pct": meta.get("spread_pct", 0.0),
+                "cancel_conditions": list(plan_at_entry.get("cancel_conditions") or [])[:4],
+                "passed_gates": list(meta.get("passed_gates") or []),
                 "sl_distance_pct": round(abs(entry - sl) / entry * 100.0, 2),
                 "tp_distance_pct": round(abs(tp - entry) / entry * 100.0, 2),
                 "btc_regime": reg.get("regime", ""),
@@ -617,6 +635,7 @@ class LiveHistoryTracker:
                 "mtf_1d": mtf_at_entry.get("tf_1d", ""),
                 "mtf_alignment": mtf_at_entry.get("alignment", ""),
                 "confluence_count": int(conf_at_entry.get("count", 1)),
+                "independent_confluence": int(conf_at_entry.get("independent_count", 1)),
                 "confluence_strategies": list(conf_at_entry.get("strategies") or []),
                 "funding_8h_pct": fut.get("funding", {}).get("rate_8h_pct", 0.0),
                 "open_interest_usd": fut.get("open_interest_usd", 0.0),

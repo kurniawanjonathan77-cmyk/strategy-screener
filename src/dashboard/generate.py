@@ -19,6 +19,8 @@ def generate_dashboard(
     discovered_count: int = 0,
     live_futures_count: int = 0,
     history_data: Optional[Dict] = None,
+    watchlist: Optional[List[Signal]] = None,
+    rejected: Optional[List[Signal]] = None,
 ):
     """Generate static interactive HTML dashboard and RFC-valid JSON API files."""
     output_path = Path(output_dir)
@@ -26,6 +28,9 @@ def generate_dashboard(
 
     now_iso = datetime.now(timezone.utc).isoformat()
     signals_data = sanitize_for_json([s.to_dict() for s in signals])
+    watchlist_data = sanitize_for_json([s.to_dict() for s in (watchlist or [])])
+    rejected_data = sanitize_for_json([s.to_dict() for s in (rejected or [])])
+    valid_crypto_count = sum(1 for s in signals if s.strategy != "polymarket_arb")
 
     backtests_data = []
     for bt in backtests:
@@ -129,8 +134,17 @@ def generate_dashboard(
         safe_json_dumps(
             {
                 "timestamp": now_iso,
+                "verdict": "VALID_SETUPS_AVAILABLE" if valid_crypto_count > 0 else "NO_TRADE",
                 "market_regime": regime,
+                "counts": {
+                    "valid_setups": valid_crypto_count,
+                    "watchlist": len(watchlist_data),
+                    "no_trade": len(rejected_data),
+                    "polymarket": len(signals_data) - valid_crypto_count,
+                },
                 "signals": signals_data,
+                "watchlist": watchlist_data,
+                "no_trade": rejected_data,
             },
             indent=2,
         ),
@@ -160,6 +174,8 @@ def generate_dashboard(
         "live_futures_count": live_futures_count,
         "market_regime": regime,
         "signals": signals_data,
+        "watchlist": watchlist_data,
+        "no_trade": rejected_data,
         "backtests": backtests_data,
         "strategy_summary": strategy_summary,
         "history": sanitize_for_json(history_data or {"summary": {}, "records": []}),
@@ -866,6 +882,11 @@ def generate_html(payload: Dict) -> str:
       <!-- Left List -->
       <div class="list-pane">
         <div class="filter-strip" id="filterStrip">
+          <div class="seg-inline" id="bucketSeg">
+            <button type="button" class="active" data-bucket="valid">Valid <span class="faint tnum" id="cntBucketValid">0</span></button>
+            <button type="button" data-bucket="watchlist">Watchlist <span class="faint tnum" id="cntBucketWatch">0</span></button>
+            <button type="button" data-bucket="no_trade">No Trade <span class="faint tnum" id="cntBucketNoTrade">0</span></button>
+          </div>
           <input class="search-input" id="searchInput" type="text" placeholder="Filter pair, strategy, or pattern (/)" aria-label="Filter setups" />
           <div class="seg-inline" id="dirSeg">
             <button type="button" class="active" data-dir="all">All</button>
@@ -994,7 +1015,7 @@ def generate_html(payload: Dict) -> str:
   <section class="view" id="view-history">
     <div class="page-sheet">
       <h1 class="sheet-title">Live signal history</h1>
-      <p class="sheet-sub">v3 Orderflow + Quant Alpha forward-test journal graded automatically against real Binance candles (0.95R breakeven lock, &ge;$15M 24h liquidity gate). Paper equity starts at $10 (15% compounding margin, max 4 concurrent positions, max 2 per direction).</p>
+      <p class="sheet-sub">v4 Evidence-Calibrated journal (Valid Setup only: 0-100 calibrated score &ge;65, Net R:R &ge;1.5, PF &gt;1.2, &ge;$15M liquidity, 0.95R breakeven lock). Paper equity starts at $10 (15% compounding margin, max 4 concurrent positions, max 2 per direction).</p>
 
       <div class="stat-strip tnum" id="histSummaryStrip"></div>
 
@@ -1093,12 +1114,15 @@ def generate_html(payload: Dict) -> str:
   <script>
     const DATA = JSON.parse(document.getElementById("dashboard-data").textContent);
     const cryptoSignals = (DATA.signals || []).filter(s => s.strategy !== "polymarket_arb");
+    const watchlistSignals = DATA.watchlist || [];
+    const noTradeSignals = DATA.no_trade || [];
     const pmSignals = (DATA.signals || []).filter(s => s.strategy === "polymarket_arb");
     const histData = DATA.history || {{ summary: {{}}, records: [] }};
     const histRecords = histData.records || [];
 
     const state = {{
       view: "signals",
+      bucket: "valid",
       levClass: "all",
       histStatus: "all",
       histClass: "all",
@@ -1241,12 +1265,33 @@ def generate_html(payload: Dict) -> str:
       document.getElementById("navCountBt").textContent = Object.keys(DATA.strategy_summary || {{}}).length;
       document.getElementById("navCountPm").textContent = pmSignals.length;
 
-      document.getElementById("cntClsAll").textContent = cryptoSignals.length;
-      document.getElementById("cntClsSwing").textContent = cryptoSignals.filter(s => getLevClass(s) === "swing_5x_15x").length;
-      document.getElementById("cntClsSniper").textContent = cryptoSignals.filter(s => getLevClass(s) === "sniper_20x_35x").length;
-      document.getElementById("cntCls50").textContent = cryptoSignals.filter(s => getLevClass(s) === "scalp_50x").length;
-      document.getElementById("cntCls100").textContent = cryptoSignals.filter(s => getLevClass(s) === "ultra_100x").length;
+      const cV = document.getElementById("cntBucketValid");
+      const cW = document.getElementById("cntBucketWatch");
+      const cN = document.getElementById("cntBucketNoTrade");
+      if (cV) cV.textContent = cryptoSignals.length;
+      if (cW) cW.textContent = watchlistSignals.length;
+      if (cN) cN.textContent = noTradeSignals.length;
+
+      const activePool = getActiveBucketSignals();
+      document.getElementById("cntClsAll").textContent = activePool.length;
+      document.getElementById("cntClsSwing").textContent = activePool.filter(s => getLevClass(s) === "swing_5x_15x").length;
+      document.getElementById("cntClsSniper").textContent = activePool.filter(s => getLevClass(s) === "sniper_20x_35x").length;
+      document.getElementById("cntCls50").textContent = activePool.filter(s => getLevClass(s) === "scalp_50x").length;
+      document.getElementById("cntCls100").textContent = activePool.filter(s => getLevClass(s) === "ultra_100x").length;
     }}
+
+    function getActiveBucketSignals() {{
+      if (state.bucket === "watchlist") return watchlistSignals;
+      if (state.bucket === "no_trade") return noTradeSignals;
+      return cryptoSignals;
+    }}
+
+    window.setBucket = function(bucket) {{
+      state.bucket = bucket;
+      document.querySelectorAll("#bucketSeg button").forEach(b => b.classList.toggle("active", b.dataset.bucket === bucket));
+      renderTopChrome();
+      renderList();
+    }};
 
     function syncSizingBar() {{
       const mIn = document.getElementById("marginInput");
@@ -1266,7 +1311,8 @@ def generate_html(payload: Dict) -> str:
 
     function populateStrategySelect() {{
       const sel = document.getElementById("strategyFilter");
-      [...new Set(cryptoSignals.map(s => s.strategy))].sort().forEach(st => {{
+      const allSigs = [...cryptoSignals, ...watchlistSignals, ...noTradeSignals];
+      [...new Set(allSigs.map(s => s.strategy))].sort().forEach(st => {{
         const opt = document.createElement("option");
         opt.value = st;
         opt.textContent = fmtStrat(st);
@@ -1275,14 +1321,15 @@ def generate_html(payload: Dict) -> str:
     }}
 
     function renderList() {{
+      const pool = getActiveBucketSignals();
       const q = state.search.trim().toLowerCase();
-      let list = cryptoSignals.filter(s => {{
+      let list = pool.filter(s => {{
         if (state.levClass !== "all" && getLevClass(s) !== state.levClass) return false;
         if (state.direction !== "all" && s.direction !== state.direction) return false;
         if (state.strategy !== "all" && s.strategy !== state.strategy) return false;
         if (state.microOnly && !s.metadata?.futures?.micro_plan?.eligible_under_10) return false;
         if (state.posBtOnly && !s.metadata?.positive_backtest) return false;
-        if (state.confOnly && ((s.metadata?.confluence?.count) || 1) < 2) return false;
+        if (state.confOnly && ((s.metadata?.confluence?.independent_count ?? s.metadata?.confluence?.count) || 1) < 2) return false;
         if (state.safeOnly && !computeSim(s, state.simLev, state.simMargin).slBeforeLiq) return false;
         if (q) {{
           const hay = `${{s.symbol}} ${{s.strategy}} ${{s.metadata?.timeframe || ""}} ${{(s.metadata?.reasons || []).join(" ")}} ${{s.metadata?.full_ta?.rating || ""}}`.toLowerCase();
@@ -1302,13 +1349,13 @@ def generate_html(payload: Dict) -> str:
         if (state.sortBy === "bt_wr") {{
           return Number(b.metadata?.backtest?.win_rate || 0) - Number(a.metadata?.backtest?.win_rate || 0);
         }}
-        return Number(b.confidence || 0) - Number(a.confidence || 0);
+        return Number(b.metadata?.confidence_score ?? b.confidence * 100) - Number(a.metadata?.confidence_score ?? a.confidence * 100);
       }});
 
       visibleSignals = list;
-      document.getElementById("resultsCount").textContent = `${{list.length}} / ${{cryptoSignals.length}}`;
+      document.getElementById("resultsCount").textContent = `${{list.length}} / ${{pool.length}}`;
       const mCount = document.getElementById("mobileCount");
-      if (mCount) mCount.textContent = `${{list.length}} setups`;
+      if (mCount) mCount.textContent = `${{list.length}} ${{state.bucket === "valid" ? "valid" : state.bucket === "watchlist" ? "watch" : "no-trade"}}`;
       const activeFilters = (state.search ? 1 : 0) + (state.direction !== "all" ? 1 : 0) + (state.strategy !== "all" ? 1 : 0) + (state.microOnly ? 1 : 0) + (state.safeOnly ? 1 : 0) + (state.posBtOnly ? 1 : 0) + (state.confOnly ? 1 : 0);
       const mfBtn = document.getElementById("mobileFilterBtn");
       if (mfBtn) mfBtn.textContent = activeFilters ? `Filters (${{activeFilters}})` : "Filters";
@@ -1316,8 +1363,12 @@ def generate_html(payload: Dict) -> str:
       const mList = document.getElementById("mobileList");
 
       if (!list.length) {{
-        tbody.innerHTML = `<tr><td colspan="6" class="empty-state">No setups match these filters. <button class="text-link" type="button" onclick="resetFilters()">Reset filters</button></td></tr>`;
-        if (mList) mList.innerHTML = `<div class="empty-state">No setups match these filters.<br><button class="text-link" style="margin-top:8px" type="button" onclick="resetFilters()">Reset filters</button></div>`;
+        const regName = DATA.market_regime?.regime || "current market";
+        const noTradeMsg = (state.bucket === "valid" && pool.length === 0)
+          ? `<strong>NO TRADE</strong> — 0 Valid Setups passed all v4 quality gates in ${{esc(regName)}} (need Score &ge;65, Net R:R &ge;1.5, PF &gt;1.2, sample &ge;15, safe Liq, aligned regime or confirmed reversal).<br><div style="margin-top:10px;display:inline-flex;gap:10px;flex-wrap:wrap;justify-content:center">${{watchlistSignals.length ? `<button class="btn-flat" type="button" onclick="setBucket('watchlist')">View Watchlist (${{watchlistSignals.length}})</button>` : ""}}${{noTradeSignals.length ? `<button class="btn-flat" type="button" onclick="setBucket('no_trade')">View No-Trade Log (${{noTradeSignals.length}})</button>` : ""}}</div>`
+          : `No setups match these filters. <button class="text-link" type="button" onclick="resetFilters()">Reset filters</button>`;
+        tbody.innerHTML = `<tr><td colspan="6" class="empty-state">${{noTradeMsg}}</td></tr>`;
+        if (mList) mList.innerHTML = `<div class="empty-state">${{noTradeMsg}}</div>`;
         state.selectedKey = null;
         renderDetail();
         return;
@@ -1491,6 +1542,20 @@ def generate_html(payload: Dict) -> str:
       const targetTabLabel = targetTab === "ultra_100x" ? "100x Limit" : targetTab === "scalp_50x" ? "50x Scalp" : "20x–35x Sniper";
 
       const notices = [];
+      const setupStatus = meta.setup_status || "VALID_SETUP";
+      const failedGates = meta.failed_gates || [];
+      const plan = meta.trade_plan || null;
+      const cb = meta.confidence_breakdown || null;
+      const confScore = meta.confidence_score != null ? Number(meta.confidence_score) : Math.round(Number(s.confidence || 0) * 100);
+      const confGrade = meta.confidence_grade || (confScore >= 80 ? "A" : confScore >= 65 ? "B" : confScore >= 50 ? "C" : "D");
+
+      if (setupStatus === "NO_TRADE") {{
+        const reqs = failedGates.map(g => `${{g.detail}}`).join(" · ");
+        notices.push(`<div class="notice danger"><span><strong>NO TRADE</strong> (${{confScore}}/100 · Grade ${{esc(confGrade)}}): ${{esc(reqs || "Insufficient statistical edge")}}</span></div>`);
+      }} else if (setupStatus === "WATCHLIST") {{
+        const reqs = failedGates.map(g => `${{g.detail}}`).join(" · ");
+        notices.push(`<div class="notice caution"><span><strong>WATCHLIST ONLY</strong> (${{confScore}}/100 · Grade ${{esc(confGrade)}}): ${{esc(reqs || "Waiting for remaining gate confirmation")}}</span></div>`);
+      }}
       if (sim.isMismatch) {{
         notices.push(`<div class="notice danger"><span>This setup was analyzed for <strong>${{esc(sim.clsLabel)}}</strong> (SL ${{sim.slDistPct.toFixed(2)}}%). Do not trade it at ${{sim.lev}}x.</span><button class="btn-flat" type="button" onclick="selectLevClass('${{targetTab}}')">Open ${{targetTabLabel}}</button></div>`);
       }}
@@ -1558,15 +1623,79 @@ def generate_html(payload: Dict) -> str:
       const fundLive = String(fut.funding?.source || "").startsWith("live:");
       const reasons = (meta.reasons || []).map(r => `<li>${{esc(r)}}</li>`).join("");
 
+      let evidenceHtml = "";
+      if (cb && cb.pillars) {{
+        const p = cb.pillars;
+        const penHtml = (cb.penalties || []).length
+          ? `<ul class="reason-list">${{cb.penalties.map(x => `<li class="neg">${{esc(x.reason)}} (${{x.points}} pts)</li>`).join("")}}</ul>`
+          : "";
+        const capHtml = cb.applied_cap
+          ? `<div class="cell-sub warn" style="margin-top:6px">Cap applied: max ${{cb.applied_cap.cap}}/100 (${{esc(cb.applied_cap.reason)}})</div>`
+          : "";
+        evidenceHtml = `
+          <div>
+            <div class="sec-head">
+              <span>Evidence calibration (${{confScore}}/100 · Grade ${{esc(confGrade)}})</span>
+              <span class="tnum">Raw ${{cb.raw_subtotal}} / Penalty ${{cb.total_penalty}}</span>
+            </div>
+            <div class="ledger-2col tnum">
+              <div class="ledger-row"><span class="k">Regime / MTF</span><span class="v">${{p.regime_mtf?.score ?? 0}} / ${{p.regime_mtf?.max ?? 24}}</span></div>
+              <div class="ledger-row"><span class="k">Backtest edge</span><span class="v">${{p.backtest_edge?.score ?? 0}} / ${{p.backtest_edge?.max ?? 24}}</span></div>
+              <div class="ledger-row"><span class="k">Net R:R</span><span class="v">${{p.risk_reward?.score ?? 0}} / ${{p.risk_reward?.max ?? 16}}</span></div>
+              <div class="ledger-row"><span class="k">Liq safety</span><span class="v">${{p.liquidation_safety?.score ?? 0}} / ${{p.liquidation_safety?.max ?? 14}}</span></div>
+              <div class="ledger-row"><span class="k">Microstructure</span><span class="v">${{p.microstructure?.score ?? 0}} / ${{p.microstructure?.max ?? 12}}</span></div>
+              <div class="ledger-row"><span class="k">Flow &amp; Struct</span><span class="v">${{p.structure_flow?.score ?? 0}} / ${{p.structure_flow?.max ?? 10}}</span></div>
+            </div>
+            ${{penHtml}}
+            ${{capHtml}}
+          </div>
+        `;
+      }}
+
+      let marginTableHtml = "";
+      if (plan && Array.isArray(plan.margin_sizing) && plan.margin_sizing.length) {{
+        const mRows = plan.margin_sizing.map(row => `
+          <tr class="${{Number(state.simMargin) === Number(row.margin_usd) ? "active-tier" : ""}}" onclick="setMarginAndLev(${{row.margin_usd}}, ${{row.leverage}})">
+            <td>$${{row.margin_usd}}</td>
+            <td>$${{row.notional_usd.toFixed(0)}}</td>
+            <td class="pos">+$${{row.net_tp1_usd.toFixed(2)}} / +$${{row.net_tp2_usd.toFixed(2)}}</td>
+            <td class="neg">-$${{Math.abs(row.net_sl_usd).toFixed(2)}}</td>
+            <td>${{row.meets_min_notional ? `<span class="pos">OK</span>` : `<span class="warn">&lt;$${{row.min_notional_usd}}</span>`}}</td>
+          </tr>
+        `).join("");
+        marginTableHtml = `
+          <div>
+            <div class="sec-head">
+              <span>Executable sizing ($2 / $5 / $10 / $50)</span>
+              <span class="tnum">${{plan.safe_leverage}}x · cost ${{plan.total_cost_pct}}% (fee+slip)</span>
+            </div>
+            <table class="mini-table tnum">
+              <thead><tr><th>Margin</th><th>Size</th><th>Net TP1 / TP2</th><th>Net SL</th><th>Min</th></tr></thead>
+              <tbody>${{mRows}}</tbody>
+            </table>
+          </div>
+        `;
+      }}
+
+      const cancelHtml = plan && Array.isArray(plan.cancel_conditions) && plan.cancel_conditions.length
+        ? `<div><div class="sec-head"><span>Cancel &amp; invalidation rules</span><span>Strict discipline</span></div><ul class="reason-list">${{plan.cancel_conditions.map(c => `<li>${{esc(c)}}</li>`).join("")}}</ul></div>`
+        : "";
+
+      const statusBadge = setupStatus === "VALID_SETUP"
+        ? `<span class="tag-outline pos" style="border-color:var(--pos)">VALID</span>`
+        : setupStatus === "WATCHLIST"
+        ? `<span class="tag-outline warn" style="border-color:var(--warn)">WATCHLIST</span>`
+        : `<span class="tag-outline tag-warn">NO TRADE</span>`;
+
       box.innerHTML = `
         <div class="det-head">
           <div>
-            <div class="det-sym">${{esc(s.symbol)}}</div>
+            <div class="det-sym">${{esc(s.symbol)}} ${{statusBadge}}</div>
             <div class="det-sub">
               <span class="${{isLong ? "pos" : "neg"}}" style="font-weight:600">${{isLong ? "Long" : "Short"}}</span>
               <span>${{esc(fmtStrat(s.strategy))}}</span>
               <span>${{esc(tf)}}</span>
-              <span class="tnum">${{Math.round(Number(s.confidence || 0) * 100)}}% conf</span>
+              <span class="tnum">${{confScore}}/100 (${{esc(confGrade)}})</span>
             </div>
           </div>
           <div class="det-actions">
@@ -1579,18 +1708,22 @@ def generate_html(payload: Dict) -> str:
 
         <div>
           <div class="sec-head">
-            <span>Order levels</span>
-            <span class="tnum">R:R ${{Number(s.risk_reward || 0).toFixed(2)}}:1</span>
+            <span>Executable trade plan</span>
+            <span class="tnum">Net R:R ${{Number(plan?.net_rr ?? s.risk_reward ?? 0).toFixed(2)}}:1 (gross ${{Number(plan?.gross_rr ?? s.risk_reward ?? 0).toFixed(2)}}:1)</span>
           </div>
           ${{renderTrackHtml(s, sim)}}
           <div class="ledger tnum">
             ${{nowP > 0 ? `<div class="ledger-row"><span class="k">Live market price</span><span class="v">${{fmtPrice(nowP)}}${{liveMovePct !== null && !isLimit ? ` <span class="${{liveMovePct >= 0 ? "pos" : "neg"}}">(${{liveMovePct >= 0 ? "+" : ""}}${{liveMovePct.toFixed(2)}}%)</span>` : ""}}</span></div>` : ""}}
-            <div class="ledger-row"><span class="k">${{isLimit ? "Limit entry" : "Entry price"}}</span><span class="v">${{fmtPrice(entry)}}</span></div>
-            <div class="ledger-row"><span class="k">Stop loss</span><span class="v neg">${{fmtPrice(sl)}} (-${{sim.slDistPct.toFixed(2)}}%)</span></div>
-            <div class="ledger-row"><span class="k">Breakeven trigger (0.95R)</span><span class="v warn">${{fmtPrice(bePrice)}}</span></div>
-            <div class="ledger-row"><span class="k">Take profit</span><span class="v pos">${{fmtPrice(s.take_profit)}} (+${{sim.tpDistPct.toFixed(2)}}%)</span></div>
+            <div class="ledger-row"><span class="k">${{isLimit ? "Limit entry" : "Entry price"}}</span><span class="v">${{fmtPrice(entry)}}${{plan?.entry_range ? ` <span class="faint">(${{fmtPrice(plan.entry_range[0])}}–${{fmtPrice(plan.entry_range[1])}})</span>` : ""}}</span></div>
+            <div class="ledger-row"><span class="k">Stop loss (Invalidation)</span><span class="v neg">${{fmtPrice(sl)}} (-${{sim.slDistPct.toFixed(2)}}%)</span></div>
+            <div class="ledger-row"><span class="k">TP1 (0.95R partial + BE)</span><span class="v warn">${{fmtPrice(plan?.tp1 || bePrice)}} (+${{Number(plan?.tp1_pct ?? (sim.slDistPct * 0.95)).toFixed(2)}}%)</span></div>
+            <div class="ledger-row"><span class="k">TP2 (Full target)</span><span class="v pos">${{fmtPrice(s.take_profit)}} (+${{sim.tpDistPct.toFixed(2)}}%)</span></div>
+            <div class="ledger-row"><span class="k">Est. fee + slippage</span><span class="v">${{Number(plan?.fee_round_trip_pct ?? sim.feeRtPct).toFixed(2)}}% + ${{Number(plan?.slippage_est_pct ?? 0.03).toFixed(2)}}% (spread ${{Number(plan?.spread_pct ?? meta.spread_pct ?? 0).toFixed(3)}}%)</span></div>
           </div>
         </div>
+
+        ${{evidenceHtml}}
+        ${{marginTableHtml}}
 
         <div>
           <div class="sec-head">
@@ -1629,6 +1762,8 @@ def generate_html(payload: Dict) -> str:
           </div>
           ${{reasons ? `<ul class="reason-list">${{reasons}}</ul>` : ""}}
         </div>
+
+        ${{cancelHtml}}
       `;
     }}
 
@@ -2332,6 +2467,9 @@ def generate_html(payload: Dict) -> str:
     }});
 
     // Filters
+    document.querySelectorAll("#bucketSeg button").forEach(b => {{
+      b.addEventListener("click", () => window.setBucket(b.dataset.bucket));
+    }});
     document.getElementById("searchInput").addEventListener("input", e => {{ state.search = e.target.value; renderList(); }});
     document.getElementById("strategyFilter").addEventListener("change", e => {{ state.strategy = e.target.value; renderList(); }});
     document.getElementById("sortSelect").addEventListener("change", e => {{ state.sortBy = e.target.value; renderList(); }});

@@ -84,7 +84,7 @@ strategies:
       zscore_period: 20
       zscore_threshold: 1.5
       atr_sl_mult: 1.85
-      rr_target: 1.45
+      rr_target: 1.55
     min_score: 0.55
 
   momentum:
@@ -162,7 +162,7 @@ strategies:
       rsi_extreme_high: 75
       holding_periods: 12
       atr_sl_mult: 1.75
-      rr_target: 1.45
+      rr_target: 1.55
     min_score: 0.55
 
   high_lev_sniper:
@@ -228,7 +228,7 @@ strategies:
       atr_sl_mult: 1.80
       min_sl_pct: 0.012            # 1.2% noise-proof structural SL
       max_sl_pct: 0.032            # 3.2% max SL cap
-      rr_target: 1.50
+      rr_target: 1.60
     min_score: 0.58
 
 # === Backtest ===
@@ -257,11 +257,22 @@ backtest:
 # === Screening ===
 screening:
   top_n: 50
-  min_confidence: 0.58
-  min_risk_reward: 1.4
-  max_spread_pct: 5.0
-  positive_backtest_only: true     # Block signals on coin+strategy combos with negative backtest expectancy!
-  enforce_btc_regime_gate: true    # Block counter-trend altcoin longs when BTC 1d/24h is bearish!
+  min_confidence: 0.65             # Calibrated evidence score >= 65/100 for Valid Setup
+  min_risk_reward: 1.50            # Minimum net R:R after fees + slippage
+  max_spread_pct: 0.25             # Real Binance bid-ask spread cap (%)
+  positive_backtest_only: true     # Block negative-edge coin+strategy combos
+  enforce_btc_regime_gate: true    # Penalize/block unconfirmed counter-trend setups
+
+  gates:
+    min_rr: 1.50
+    min_profit_factor: 1.20
+    min_backtest_trades_1h: 15
+    min_backtest_trades_intraday: 12
+    min_volume_24h_usd: 15000000
+    max_spread_pct: 0.25
+    max_adverse_funding_8h_pct: 0.05
+    min_valid_confidence_score: 65
+    min_watchlist_confidence_score: 45
 
   default_stop_loss_pct: 0.05
   default_take_profit_pct: 0.10
@@ -291,7 +302,7 @@ futures:
 # === Live Signal History & Paper Portfolio ($10 Micro Compounding) ===
 history:
   enabled: true
-  schema_version: 3                # Clean v3 reset: Quant Orderflow Alpha engine + >=$15M liquidity gate
+  schema_version: 4                # Clean v4 reset: evidence-calibrated Valid Setup only (0-100 score + hard gates)
   local_path: "data/history/history.json"
   remote_url: "https://kurniawanjonathan77-cmyk.github.io/strategy-screener/history.json"
   max_records: 500

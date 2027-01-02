@@ -143,6 +143,20 @@ class MeanReversionStrategy(BaseStrategy):
 
         risk_reward = self._calculate_risk_reward(entry, stop, target)
 
+        tbr = safe_float(latest.get("taker_buy_ratio"), -1.0)
+        vol_ratio = safe_float(latest.get("volume_ratio"), 1.0)
+        meta = {
+            "rsi": round(rsi, 1),
+            "bb_pct": round(bb_pct, 3),
+            "zscore": round(zscore, 2),
+            "volume_ratio": round(vol_ratio, 2),
+            "reasons": reasons,
+            "long_score": int(long_score),
+            "short_score": int(short_score),
+        }
+        if 0.0 <= tbr <= 1.0:
+            meta["taker_buy_ratio"] = round(tbr, 3)
+
         signal = Signal(
             symbol=symbol,
             strategy=self.name,
@@ -153,14 +167,7 @@ class MeanReversionStrategy(BaseStrategy):
             confidence=confidence,
             risk_reward=risk_reward,
             timestamp=df.index[-1],
-            metadata={
-                "rsi": round(rsi, 1),
-                "bb_pct": round(bb_pct, 3),
-                "zscore": round(zscore, 2),
-                "reasons": reasons,
-                "long_score": int(long_score),
-                "short_score": int(short_score),
-            },
+            metadata=meta,
         )
 
         return signal if self._validate_signal(signal) else None
