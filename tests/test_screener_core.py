@@ -474,9 +474,14 @@ class TestCoreFixes(unittest.TestCase):
             },
         )
 
-        records, added = tracker.record_new_signals([], [sig_win, sig_dup, sig_be, sig_third_long, sig_exp], now=t0)
+        records, added = tracker.record_new_signals(
+            [], [sig_win, sig_dup, sig_be, sig_third_long, sig_exp], now=t0,
+            market_regime={"regime": "BULLISH", "btc_price": 90000.0, "btc_24h_pct": 1.5},
+        )
         self.assertEqual(added, 3)  # duplicate symbol AND 3rd same-direction long both blocked!
         self.assertNotIn("AVAXUSDT", {r["symbol"] for r in records})
+        self.assertIn("analysis", records[0])
+        self.assertEqual(records[0]["analysis"]["btc_regime"], "BULLISH")
 
         idx_5m = pd.date_range("2027-01-01 10:05", periods=4, freq="5min", tz="UTC")
         df_eth = pd.DataFrame(
@@ -505,7 +510,10 @@ class TestCoreFixes(unittest.TestCase):
         )
         by_sym = {r["symbol"]: r for r in graded}
         self.assertEqual(by_sym["ETHUSDT"]["status"], "WIN")
+        self.assertTrue(by_sym["ETHUSDT"]["outcome_summary"])
+        self.assertGreater(by_sym["ETHUSDT"]["max_favorable_pct"], 0)
         self.assertEqual(by_sym["SOLUSDT"]["status"], "BE")
+        self.assertGreaterEqual(by_sym["SOLUSDT"]["max_favorable_r"], 1.05)
         self.assertEqual(by_sym["BTCUSDT"]["status"], "EXPIRED")
 
         paper = compute_paper_equity(graded, start_balance=10.0, margin_fraction=0.20)

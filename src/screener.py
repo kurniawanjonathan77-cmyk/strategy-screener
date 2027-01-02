@@ -168,7 +168,9 @@ class StrategyScreener:
             records = self.history_tracker.grade_records(
                 records, market_data_1h, market_data_15m, market_data_5m
             )
-            records, added_count = self.history_tracker.record_new_signals(records, self.all_signals)
+            records, added_count = self.history_tracker.record_new_signals(
+                records, self.all_signals, market_regime=self.market_regime
+            )
             history_data = self.history_tracker.build_and_save(records, output_dir="docs")
             hs = history_data.get("summary", {})
             logger.info(

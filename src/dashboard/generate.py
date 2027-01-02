@@ -588,6 +588,36 @@ def generate_html(payload: Dict) -> str:
     }}
     .detail-mobile-sym {{ font-size: 0.92rem; font-weight: 600; }}
 
+    /* History Trade Autopsy Drawer */
+    .hist-backdrop {{
+      position: fixed; inset: 0; z-index: 75;
+      background: rgba(15, 23, 42, 0.28);
+      opacity: 0; pointer-events: none; transition: opacity 0.16s;
+    }}
+    .hist-backdrop.open {{ opacity: 1; pointer-events: auto; }}
+    .hist-drawer {{
+      position: fixed; top: 0; right: 0; bottom: 0; z-index: 80;
+      width: min(460px, 100vw);
+      background: var(--bg); border-left: 1px solid var(--line);
+      transform: translateX(100%); transition: transform 0.2s ease;
+      display: flex; flex-direction: column; overflow: hidden;
+    }}
+    .hist-drawer.open {{ transform: translateX(0); }}
+    .hist-drawer-bar {{
+      position: sticky; top: 0; z-index: 5;
+      height: 46px; padding: 0 16px;
+      border-bottom: 1px solid var(--line); background: var(--bg);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      flex-shrink: 0;
+    }}
+    .hist-drawer-body {{
+      flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch;
+      padding: 16px 18px calc(28px + env(safe-area-inset-bottom, 0px));
+      display: flex; flex-direction: column; gap: 18px;
+    }}
+    #histTbody tr {{ cursor: pointer; }}
+    .hist-hint {{ font-size: 0.78rem; color: var(--ink-3); margin-bottom: 8px; }}
+
     body.sheet-open {{ overflow: hidden; }}
 
     @media (max-width: 960px) {{
@@ -984,6 +1014,7 @@ def generate_html(payload: Dict) -> str:
         </select>
       </div>
 
+      <div class="hist-hint">Select any row to inspect the full setup analysis, indicators, and outcome breakdown.</div>
       <div class="sheet-table-wrap" id="histTableWrap">
         <table class="sheet-table">
           <thead>
@@ -1035,6 +1066,17 @@ def generate_html(payload: Dict) -> str:
     </div>
   </section>
 
+  <!-- History Trade Autopsy Slide-Over Drawer -->
+  <div class="hist-backdrop" id="histBackdrop"></div>
+  <aside class="hist-drawer" id="histDrawer" role="dialog" aria-modal="true" aria-label="Trade autopsy">
+    <div class="hist-drawer-bar">
+      <button class="detail-mobile-back" id="closeHistDrawerBtn" type="button">Close</button>
+      <span class="detail-mobile-sym" id="histDrawerTitle">Trade analysis</span>
+      <a class="btn-flat" id="histDrawerTv" style="height:30px;padding:0 10px" href="#" target="_blank" rel="noopener">Chart</a>
+    </div>
+    <div class="hist-drawer-body" id="histDrawerBody"></div>
+  </aside>
+
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script id="dashboard-data" type="application/json">{embedded_json}</script>
@@ -1064,6 +1106,8 @@ def generate_html(payload: Dict) -> str:
     }};
 
     let visibleSignals = [];
+    let visibleHistRecords = [];
+    let openHistId = null;
     let chartInstances = [];
     let equityChartInstance = null;
     const livePrices = {{}};
@@ -1802,7 +1846,8 @@ def generate_html(payload: Dict) -> str:
         return {{ isLong, isClosed, exitOrNow, roe, pnlUsd, liveHint, isLive: Boolean(liveP) }};
       }}
 
-      tbody.innerHTML = filtered.map(r => {{
+      visibleHistRecords = filtered;
+      tbody.innerHTML = filtered.map((r, idx) => {{
         const base = String(r.symbol || "").replace(/(USDT|USDC)$/, "");
         const m = liveMetricsFor(r);
         const pnlCell = m.isClosed
@@ -1823,7 +1868,7 @@ def generate_html(payload: Dict) -> str:
           : (m.liveHint && r.status === "OPEN" ? `<span class="tag-outline">${{esc(m.liveHint)}}</span>` : "");
 
         return `
-          <tr class="tnum">
+          <tr class="tnum" onclick="openHistoryDetail(${{idx}})">
             <td style="font-weight:600">${{esc(base)}}</td>
             <td>
               <span class="${{m.isLong ? "pos" : "neg"}}" style="font-weight:600">${{m.isLong ? "Long" : "Short"}}</span>
@@ -1842,7 +1887,7 @@ def generate_html(payload: Dict) -> str:
       }}).join("");
 
       if (mList) {{
-        mList.innerHTML = filtered.map(r => {{
+        mList.innerHTML = filtered.map((r, idx) => {{
           const base = String(r.symbol || "").replace(/(USDT|USDC)$/, "");
           const m = liveMetricsFor(r);
           const subR = m.isClosed
@@ -1851,7 +1896,7 @@ def generate_html(payload: Dict) -> str:
             ? `${{m.roe >= 0 ? "+" : ""}}${{m.roe.toFixed(1)}}%${{m.pnlUsd !== null ? " (" + (m.pnlUsd >= 0 ? "+" : "") + "$" + m.pnlUsd.toFixed(2) + ")" : ""}}`
             : (m.liveHint || "—");
           return `
-            <div class="m-row" style="cursor:default">
+            <button type="button" class="m-row" onclick="openHistoryDetail(${{idx}})">
               <div class="m-row-l">
                 <div class="m-row-top">
                   <span class="m-sym">${{esc(base)}}</span>
@@ -1872,10 +1917,207 @@ def generate_html(payload: Dict) -> str:
                 </div>
                 <div class="faint" style="font-size:.73rem;margin-top:1px">${{fmtShortTime(r.closed_at || r.created_at)}}</div>
               </div>
-            </div>
+            </button>
           `;
         }}).join("");
       }}
+
+      if (openHistId) renderHistoryDetailById(openHistId);
+    }}
+
+    function fmtDuration(mins) {{
+      const m = Number(mins || 0);
+      if (!m) return "—";
+      if (m < 60) return `${{m}}m`;
+      const h = Math.floor(m / 60);
+      const rem = m % 60;
+      return rem ? `${{h}}h ${{rem}}m` : `${{h}}h`;
+    }}
+
+    function renderHistTrack(r, exitOrNow) {{
+      const entry = Number(r.entry_price || 0);
+      const sl = Number(r.stop_loss || 0);
+      const tp = Number(r.take_profit || 0);
+      const liq = Number(r.liq_price || 0);
+      const cur = Number(exitOrNow || entry);
+      const pts = [entry, sl, tp, liq, cur].filter(x => x > 0);
+      const minP = Math.min(...pts);
+      const maxP = Math.max(...pts);
+      const span = Math.max(maxP - minP, entry * 0.004);
+      const padMin = minP - span * 0.08;
+      const padSpan = span * 1.16;
+      const pos = p => Math.max(4, Math.min(96, ((p - padMin) / padSpan) * 100));
+      const pE = pos(entry), pS = pos(sl), pT = pos(tp), pC = pos(cur);
+      const isClosed = ["WIN", "BE", "LOSS", "LIQ"].includes(r.status);
+      return `
+        <div class="track-wrap tnum">
+          <div class="track-rail"></div>
+          <div class="track-risk" style="left:${{Math.min(pE, pS)}}%;width:${{Math.abs(pE - pS)}}%"></div>
+          <div class="track-reward" style="left:${{Math.min(pE, pT)}}%;width:${{Math.abs(pE - pT)}}%"></div>
+          <div class="track-mark" style="left:${{pS}}%"><div class="track-tick" style="background:var(--neg)"></div><div class="track-lbl bot neg">SL</div></div>
+          <div class="track-mark" style="left:${{pE}}%"><div class="track-lbl top">Entry</div><div class="track-tick"></div></div>
+          <div class="track-mark" style="left:${{pT}}%"><div class="track-tick" style="background:var(--pos)"></div><div class="track-lbl bot pos">TP</div></div>
+          ${{cur > 0 ? `<div class="track-mark" style="left:${{pC}}%"><div class="track-lbl top" style="font-weight:600">${{isClosed ? "Exit" : "Now"}}</div><div class="track-tick" style="width:3px;height:14px;background:var(--ink)"></div></div>` : ""}}
+        </div>
+      `;
+    }}
+
+    function renderHistoryDetailById(rid) {{
+      const r = histRecords.find(x => x.id === rid);
+      if (!r) return;
+      const isLong = r.direction === "long";
+      const isClosed = ["WIN", "BE", "LOSS", "LIQ"].includes(r.status);
+      const liveP = !isClosed && livePrices[r.symbol] ? Number(livePrices[r.symbol]) : null;
+      const exitOrNow = isClosed ? r.exit_price : (liveP || r.last_price);
+      const entry = Number(r.entry_price || 0);
+      const sl = Number(r.stop_loss || 0);
+      const tp = Number(r.take_profit || 0);
+      const lev = Math.max(1, Number(r.native_leverage || 5));
+      const feePct = Number(r.fee_round_trip_pct || 0.09);
+      const slDist = entry > 0 ? Math.abs(entry - sl) / entry * 100 : 0;
+      const tpDist = entry > 0 ? Math.abs(tp - entry) / entry * 100 : 0;
+
+      let roe = isClosed ? Number(r.realized_lev_roe_pct || 0) : Number(r.unrealized_lev_roe_pct || 0);
+      let spotPct = isClosed ? Number(r.realized_spot_pct || 0) : Number(r.unrealized_spot_pct || 0);
+      if (!isClosed && liveP && entry > 0 && r.status === "OPEN") {{
+        spotPct = (isLong ? (liveP - entry) : (entry - liveP)) / entry * 100;
+        roe = Math.max(-100, (spotPct - feePct) * lev);
+      }}
+      const pnlUsd = isClosed ? Number(r.paper_pnl_usd || 0) : null;
+
+      const tf = r.timeframe || "1h";
+      document.getElementById("histDrawerTitle").textContent = `${{r.symbol}} (${{r.status}})`;
+      document.getElementById("histDrawerTv").href =
+        `https://www.tradingview.com/chart/?symbol=BINANCE:${{encodeURIComponent(r.symbol)}}&interval=${{tf === "5m" ? "5" : tf === "15m" ? "15" : "60"}}`;
+
+      const fallbackSummary = r.status === "WIN"
+        ? `Hit Take Profit at ${{fmtPrice(r.exit_price)}} (${{spotPct >= 0 ? "+" : ""}}${{spotPct.toFixed(2)}}% spot, ${{roe >= 0 ? "+" : ""}}${{roe.toFixed(1)}}% ROE at ${{lev}}x).`
+        : r.status === "BE"
+        ? `Armed breakeven lock after moving past 1.05R, then closed near entry (${{spotPct >= 0 ? "+" : ""}}${{spotPct.toFixed(2)}}% spot).`
+        : r.status === "LOSS"
+        ? `Stopped out at ${{fmtPrice(r.exit_price)}} (-${{Math.abs(spotPct).toFixed(2)}}% spot, ${{roe.toFixed(1)}}% ROE at ${{lev}}x).`
+        : r.status === "LIQ"
+        ? `Liquidated at ${{fmtPrice(r.exit_price)}} before stop loss.`
+        : r.status === "EXPIRED"
+        ? `Limit order at ${{fmtPrice(entry)}} was not filled before expiry.`
+        : r.status === "PENDING_LIMIT"
+        ? `Waiting for market price to reach Limit entry at ${{fmtPrice(entry)}}.`
+        : `Position currently OPEN at ${{lev}}x (live ${{roe >= 0 ? "+" : ""}}${{roe.toFixed(1)}}% ROE).`;
+
+      const summaryText = r.outcome_summary || fallbackSummary;
+      const noticeCls = r.status === "LOSS" || r.status === "LIQ" ? "danger" : r.status === "BE" ? "caution" : "";
+      const an = r.analysis || null;
+      const mfePct = Number(r.max_favorable_pct || 0);
+      const mfeR = Number(r.max_favorable_r || 0);
+      const maePct = Number(r.max_adverse_pct || 0);
+
+      let analysisHtml = "";
+      if (an) {{
+        const ind = an.ta_indicators || {{}};
+        const reasons = (an.reasons || []).map(x => `<li>${{esc(x)}}</li>`).join("");
+        analysisHtml = `
+          <div>
+            <div class="sec-head">
+              <span>Setup analysis at entry</span>
+              <span class="tnum">${{an.ta_score != null ? `TA ${{an.ta_score}}/100 (${{esc(an.ta_rating)}})` : esc(fmtStrat(r.strategy))}}</span>
+            </div>
+            ${{reasons ? `<ul class="reason-list" style="margin-bottom:10px">${{reasons}}</ul>` : ""}}
+            <div class="ledger-2col tnum">
+              <div class="ledger-row"><span class="k">BTC regime</span><span class="v">${{esc(an.btc_regime || "—")}}</span></div>
+              <div class="ledger-row"><span class="k">BTC at entry</span><span class="v">${{an.btc_price ? fmtPrice(an.btc_price) + " (" + (an.btc_24h_pct >= 0 ? "+" : "") + Number(an.btc_24h_pct || 0).toFixed(1) + "%)" : "—"}}</span></div>
+              <div class="ledger-row"><span class="k">4h / 1d MTF</span><span class="v">${{esc(an.mtf_4h || "—")}} / ${{esc(an.mtf_1d || "—")}}</span></div>
+              <div class="ledger-row"><span class="k">Confluence</span><span class="v">${{an.confluence_count || 1}}x</span></div>
+              <div class="ledger-row"><span class="k">Backtest WR/PF</span><span class="v">${{an.bt_trades ? `${{(Number(an.bt_win_rate || 0) * 100).toFixed(0)}}% / ${{Number(an.bt_profit_factor || 0).toFixed(2)}} (${{an.bt_trades}}t)` : "—"}}</span></div>
+              <div class="ledger-row"><span class="k">Funding 8h</span><span class="v">${{Number(an.funding_8h_pct || 0) >= 0 ? "+" : ""}}${{Number(an.funding_8h_pct || 0).toFixed(4)}}%</span></div>
+              <div class="ledger-row"><span class="k">Supertrend</span><span class="v">${{esc(ind.supertrend || "—")}}</span></div>
+              <div class="ledger-row"><span class="k">Ichimoku</span><span class="v">${{esc(String(ind.ichimoku || "—").replace(/_/g, " "))}}</span></div>
+              <div class="ledger-row"><span class="k">RSI 14 / ADX</span><span class="v">${{ind.rsi_14 ?? "—"}} / ${{ind.adx_14 ?? "—"}}</span></div>
+              <div class="ledger-row"><span class="k">OBV / MFI</span><span class="v">${{esc(ind.obv_bias || "—")}} / ${{ind.mfi_14 ?? "—"}}</span></div>
+              <div class="ledger-row"><span class="k">VP POC</span><span class="v">${{ind.poc ? fmtPrice(ind.poc) : "—"}}</span></div>
+              <div class="ledger-row"><span class="k">Fib 0.618</span><span class="v">${{ind.fib_618 ? fmtPrice(ind.fib_618) : "—"}}</span></div>
+              <div class="ledger-row"><span class="k">Structure</span><span class="v">${{esc(ind.structure || "—")}}</span></div>
+              <div class="ledger-row"><span class="k">Pattern</span><span class="v">${{esc(String(ind.pattern || "—").replace(/_/g, " "))}}</span></div>
+            </div>
+          </div>
+        `;
+      }} else {{
+        analysisHtml = `
+          <div>
+            <div class="sec-head"><span>Setup analysis at entry</span><span>Legacy record</span></div>
+            <div class="notice"><span>Full indicator &amp; reason snapshot is recorded automatically for all newly logged trades from this update onward.</span></div>
+          </div>
+        `;
+      }}
+
+      document.getElementById("histDrawerBody").innerHTML = `
+        <div class="det-head" style="padding-bottom:12px">
+          <div>
+            <div class="det-sym">${{esc(r.symbol)}}</div>
+            <div class="det-sub">
+              <span class="${{isLong ? "pos" : "neg"}}" style="font-weight:600">${{isLong ? "Long" : "Short"}}</span>
+              <span>${{esc(fmtStrat(r.strategy))}}</span>
+              <span>${{lev}}x ${{esc(tf)}}</span>
+              <span>${{r.entry_type === "limit" ? "Limit" : "Market"}}</span>
+              <span class="tnum">${{Math.round(Number(r.confidence || 0) * 100)}}% conf</span>
+            </div>
+          </div>
+          <div style="text-align:right" class="tnum">
+            <div style="font-size:.95rem;font-weight:600" class="${{r.status === "WIN" ? "pos" : r.status === "LOSS" || r.status === "LIQ" ? "neg" : r.status === "BE" ? "warn" : ""}}">${{esc(r.status)}}</div>
+            ${{r.status !== "PENDING_LIMIT" && r.status !== "EXPIRED" ? `<div class="${{roe >= 0 ? "pos" : "neg"}}" style="font-size:.84rem;font-weight:500">${{roe >= 0 ? "+" : ""}}${{roe.toFixed(1)}}% ROE</div>` : ""}}
+          </div>
+        </div>
+
+        <div class="notice ${{noticeCls}}"><span>${{esc(summaryText)}}</span></div>
+
+        <div>
+          <div class="sec-head">
+            <span>Execution map</span>
+            <span class="tnum">R:R ${{Number(r.risk_reward || 0).toFixed(2)}}:1</span>
+          </div>
+          ${{renderHistTrack(r, exitOrNow)}}
+          <div class="ledger tnum">
+            <div class="ledger-row"><span class="k">${{r.entry_type === "limit" ? "Limit entry" : "Entry price"}}</span><span class="v">${{fmtPrice(entry)}}</span></div>
+            <div class="ledger-row"><span class="k">${{isClosed ? "Exit price" : "Current price"}}</span><span class="v">${{exitOrNow ? fmtPrice(exitOrNow) : "—"}}</span></div>
+            <div class="ledger-row"><span class="k">Stop loss</span><span class="v neg">${{fmtPrice(sl)}} (-${{slDist.toFixed(2)}}%)</span></div>
+            <div class="ledger-row"><span class="k">Breakeven trigger (1.05R)</span><span class="v warn">${{r.be_trigger_price ? fmtPrice(r.be_trigger_price) : "—"}} ${{r.be_armed ? "(Armed)" : ""}}</span></div>
+            <div class="ledger-row"><span class="k">Take profit</span><span class="v pos">${{fmtPrice(tp)}} (+${{tpDist.toFixed(2)}}%)</span></div>
+            <div class="ledger-row"><span class="k">Liquidation price</span><span class="v">${{fmtPrice(r.liq_price)}}</span></div>
+          </div>
+        </div>
+
+        <div>
+          <div class="sec-head"><span>Excursion &amp; paper result</span><span class="tnum">Hold ${{fmtDuration(r.duration_min)}}</span></div>
+          <div class="ledger-2col tnum">
+            <div class="ledger-row"><span class="k">Peak profit (MFE)</span><span class="v pos">+${{mfePct.toFixed(2)}}% (${{mfeR.toFixed(2)}}R)</span></div>
+            <div class="ledger-row"><span class="k">Max drawdown (MAE)</span><span class="v neg">-${{maePct.toFixed(2)}}%</span></div>
+            <div class="ledger-row"><span class="k">Paper margin</span><span class="v">${{r.paper_margin_usd != null ? "$" + Number(r.paper_margin_usd).toFixed(2) : "20% eq"}}</span></div>
+            <div class="ledger-row"><span class="k">Paper PnL</span><span class="v ${{pnlUsd !== null ? (pnlUsd >= 0 ? "pos" : "neg") : ""}}">${{pnlUsd !== null ? `${{pnlUsd >= 0 ? "+" : ""}}$${{pnlUsd.toFixed(2)}}` : "Open"}}</span></div>
+            <div class="ledger-row"><span class="k">Balance after</span><span class="v">${{r.paper_balance_after != null ? "$" + Number(r.paper_balance_after).toFixed(2) : "—"}}</span></div>
+            <div class="ledger-row"><span class="k">Fee modeled</span><span class="v">${{feePct.toFixed(2)}}% RT</span></div>
+            <div class="ledger-row"><span class="k">Opened (UTC)</span><span class="v">${{r.created_at ? String(r.created_at).slice(5, 16).replace("T", " ") : "—"}}</span></div>
+            <div class="ledger-row"><span class="k">Closed (UTC)</span><span class="v">${{r.closed_at ? String(r.closed_at).slice(5, 16).replace("T", " ") : "Active"}}</span></div>
+          </div>
+        </div>
+
+        ${{analysisHtml}}
+      `;
+    }}
+
+    window.openHistoryDetail = function(idx) {{
+      const r = visibleHistRecords[idx];
+      if (!r) return;
+      openHistId = r.id;
+      renderHistoryDetailById(r.id);
+      document.getElementById("histBackdrop").classList.add("open");
+      document.getElementById("histDrawer").classList.add("open");
+      document.body.classList.add("sheet-open");
+    }};
+
+    function closeHistDrawer() {{
+      openHistId = null;
+      document.getElementById("histBackdrop").classList.remove("open");
+      document.getElementById("histDrawer").classList.remove("open");
+      document.body.classList.remove("sheet-open");
     }}
 
     function initHistoryChart(force) {{
@@ -2102,6 +2344,8 @@ def generate_html(payload: Dict) -> str:
     wireToggle("confChip", "confOnly");
     document.getElementById("clearFiltersBtn").addEventListener("click", window.resetFilters);
     document.getElementById("mobileBackBtn").addEventListener("click", closeMobileSheet);
+    document.getElementById("closeHistDrawerBtn").addEventListener("click", closeHistDrawer);
+    document.getElementById("histBackdrop").addEventListener("click", closeHistDrawer);
 
     const mobileSizingBtn = document.getElementById("mobileSizingBtn");
     const mobileFilterBtn = document.getElementById("mobileFilterBtn");
@@ -2130,8 +2374,13 @@ def generate_html(payload: Dict) -> str:
       }});
     }}
 
-    // Keyboard navigation: Up/Down or j/k to scan setups, / to search
+    // Keyboard navigation: Esc closes drawers, Up/Down or j/k to scan setups, / to search
     document.addEventListener("keydown", e => {{
+      if (e.key === "Escape") {{
+        closeHistDrawer();
+        closeMobileSheet();
+        return;
+      }}
       const tag = (e.target && e.target.tagName) || "";
       if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
       if (e.key === "/") {{

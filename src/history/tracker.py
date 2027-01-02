@@ -343,6 +343,8 @@ class LiveHistoryTracker:
         status = rec.get("status", "OPEN")
         be_armed = bool(rec.get("be_armed", False))
         max_adv = float(rec.get("max_adverse_pct", 0.0))
+        max_fav = float(rec.get("max_favorable_pct", 0.0))
+        sl_dist_pct = abs(entry - sl) / entry * 100.0 if entry > 0 else 1.0
 
         # Step 1: Handle PENDING_LIMIT fill or expiration
         if status == "PENDING_LIMIT":
@@ -354,6 +356,7 @@ class LiveHistoryTracker:
                 if ts > expiry_dt:
                     rec["status"] = "EXPIRED"
                     rec["closed_at"] = expiry_dt.isoformat()
+                    rec["outcome_summary"] = f"Limit entry at {round_price(entry)} was not filled within {expiry_h:.0f}h — no capital risked."
                     return
                 low = float(row["low"])
                 high = float(row["high"])
@@ -368,6 +371,7 @@ class LiveHistoryTracker:
                 if now_dt >= expiry_dt:
                     rec["status"] = "EXPIRED"
                     rec["closed_at"] = now_dt.isoformat()
+                    rec["outcome_summary"] = f"Limit entry at {round_price(entry)} expired unfilled after {expiry_h:.0f}h — no capital risked."
                 else:
                     rec["last_price"] = round_price(float(df["close"].iloc[-1]))
                 return
@@ -375,7 +379,7 @@ class LiveHistoryTracker:
             # Continue grading OPEN position starting AFTER the fill bar
             bars = bars.iloc[filled_bar_pos + 1 :]
 
-        # Step 2: Grade OPEN position causally bar-by-bar with 0.9R breakeven protection
+        # Step 2: Grade OPEN position causally bar-by-bar with breakeven protection & MFE/MAE tracking
         for ts, row in bars.iterrows():
             high = float(row["high"])
             low = float(row["low"])
@@ -383,42 +387,43 @@ class LiveHistoryTracker:
 
             if direction == "long":
                 adv = max(0.0, (entry - low) / entry * 100.0)
+                fav = max(0.0, (high - entry) / entry * 100.0)
                 if adv > max_adv:
                     max_adv = adv
+                if fav > max_fav:
+                    max_fav = fav
 
                 active_stop = be_lock if be_armed else sl
-                # 1. Check liquidation first if liq sits above/at active stop
                 if liq > 0 and low <= liq and (not be_armed) and liq >= active_stop:
-                    self._close_record(rec, "LIQ", liq, ts_iso, entry, direction, lev, max_adv, be_armed)
+                    self._close_record(rec, "LIQ", liq, ts_iso, entry, direction, lev, max_adv, max_fav, sl_dist_pct, be_armed)
                     return
-                # 2. Conservative: check active stop (SL or BE) before TP on same bar
                 if low <= active_stop:
                     outcome = "BE" if be_armed else "LOSS"
-                    self._close_record(rec, outcome, active_stop, ts_iso, entry, direction, lev, max_adv, be_armed)
+                    self._close_record(rec, outcome, active_stop, ts_iso, entry, direction, lev, max_adv, max_fav, sl_dist_pct, be_armed)
                     return
-                # 3. Check liquidation if bar gapped past stop (already handled above) or liq triggered
-                # 4. Check Take Profit
                 if high >= tp:
-                    self._close_record(rec, "WIN", tp, ts_iso, entry, direction, lev, max_adv, be_armed)
+                    self._close_record(rec, "WIN", tp, ts_iso, entry, direction, lev, max_adv, max_fav, sl_dist_pct, be_armed)
                     return
-                # 5. Arm 0.9R Breakeven for SUBSEQUENT bars only (zero intra-bar lookahead)
                 if not be_armed and be_trigger > 0 and high >= be_trigger:
                     be_armed = True
             else:
                 adv = max(0.0, (high - entry) / entry * 100.0)
+                fav = max(0.0, (entry - low) / entry * 100.0)
                 if adv > max_adv:
                     max_adv = adv
+                if fav > max_fav:
+                    max_fav = fav
 
                 active_stop = be_lock if be_armed else sl
                 if liq > 0 and high >= liq and (not be_armed) and liq <= active_stop:
-                    self._close_record(rec, "LIQ", liq, ts_iso, entry, direction, lev, max_adv, be_armed)
+                    self._close_record(rec, "LIQ", liq, ts_iso, entry, direction, lev, max_adv, max_fav, sl_dist_pct, be_armed)
                     return
                 if high >= active_stop:
                     outcome = "BE" if be_armed else "LOSS"
-                    self._close_record(rec, outcome, active_stop, ts_iso, entry, direction, lev, max_adv, be_armed)
+                    self._close_record(rec, outcome, active_stop, ts_iso, entry, direction, lev, max_adv, max_fav, sl_dist_pct, be_armed)
                     return
                 if low <= tp:
-                    self._close_record(rec, "WIN", tp, ts_iso, entry, direction, lev, max_adv, be_armed)
+                    self._close_record(rec, "WIN", tp, ts_iso, entry, direction, lev, max_adv, max_fav, sl_dist_pct, be_armed)
                     return
                 if not be_armed and be_trigger > 0 and low <= be_trigger:
                     be_armed = True
@@ -432,6 +437,8 @@ class LiveHistoryTracker:
         )
         rec["be_armed"] = be_armed
         rec["max_adverse_pct"] = round(max_adv, 2)
+        rec["max_favorable_pct"] = round(max_fav, 2)
+        rec["max_favorable_r"] = round(max_fav / max(sl_dist_pct, 0.05), 2)
         rec["last_price"] = round_price(last_close)
         rec["unrealized_spot_pct"] = round(spot_unr, 2)
         rec["unrealized_lev_roe_pct"] = round(max(-100.0, spot_unr * lev), 1)
@@ -440,7 +447,7 @@ class LiveHistoryTracker:
         age_h = (now_dt - created_dt).total_seconds() / 3600.0
         if age_h >= MAX_OPEN_HOURS.get(tf, 336.0):
             outcome = "WIN" if spot_unr > 0.1 else "BE" if abs(spot_unr) <= 0.1 else "LOSS"
-            self._close_record(rec, outcome, last_close, now_dt.isoformat(), entry, direction, lev, max_adv, be_armed)
+            self._close_record(rec, outcome, last_close, now_dt.isoformat(), entry, direction, lev, max_adv, max_fav, sl_dist_pct, be_armed)
 
     @staticmethod
     def _close_record(
@@ -452,6 +459,8 @@ class LiveHistoryTracker:
         direction: str,
         lev: int,
         max_adv: float,
+        max_fav: float,
+        sl_dist_pct: float,
         be_armed: bool,
     ) -> None:
         spot_pct = (
@@ -465,20 +474,42 @@ class LiveHistoryTracker:
         else:
             lev_roe = max(-100.0, (spot_pct - fee_pct) * lev)
 
+        mfe_r = round(max_fav / max(sl_dist_pct, 0.05), 2)
+        start_dt = _parse_iso(rec.get("filled_at") or rec.get("created_at"))
+        end_dt = _parse_iso(closed_iso)
+        dur_min = int(max(0.0, (end_dt - start_dt).total_seconds() / 60.0)) if (start_dt and end_dt) else 0
+
+        if status == "WIN":
+            summary = f"Hit Take Profit ({spot_pct:+.2f}% spot, {lev_roe:+.1f}% ROE at {lev}x) after max drawdown -{max_adv:.2f}%."
+        elif status == "BE":
+            summary = f"Reached +{mfe_r:.2f}R (+{max_fav:.2f}% spot) to arm breakeven lock, then reversed to entry lock ({spot_pct:+.2f}%) — capital protected."
+        elif status == "LIQ":
+            summary = f"Liquidated at {round_price(exit_price)} before Stop Loss triggered (max adverse -{max_adv:.2f}%)."
+        else:
+            if mfe_r >= 0.65:
+                summary = f"Reached +{mfe_r:.2f}R (+{max_fav:.2f}% spot) before reversing into Stop Loss ({spot_pct:.2f}% spot, {lev_roe:.1f}% ROE)."
+            else:
+                summary = f"Moved against entry (peak favorable only +{mfe_r:.2f}R / +{max_fav:.2f}%) and hit Stop Loss ({spot_pct:.2f}% spot)."
+
         rec["status"] = status
         rec["be_armed"] = be_armed
         rec["exit_price"] = round_price(exit_price)
         rec["last_price"] = round_price(exit_price)
         rec["closed_at"] = closed_iso
+        rec["duration_min"] = dur_min
         rec["max_adverse_pct"] = round(max_adv, 2)
+        rec["max_favorable_pct"] = round(max_fav, 2)
+        rec["max_favorable_r"] = mfe_r
         rec["realized_spot_pct"] = round(spot_pct, 3)
         rec["realized_lev_roe_pct"] = round(lev_roe, 1)
+        rec["outcome_summary"] = summary
 
     def record_new_signals(
         self,
         records: List[Dict],
         signals: List[Signal],
         now: Optional[datetime] = None,
+        market_regime: Optional[Dict] = None,
     ) -> Tuple[List[Dict], int]:
         """
         Record ONLY top high-conviction signals respecting real $10 micro-account risk caps:
@@ -554,6 +585,61 @@ class LiveHistoryTracker:
             rec_id = f"{symbol}|{cls}|{now_dt.strftime('%Y%m%d%H%M')}"
             status = "PENDING_LIMIT" if entry_type == "limit" else "OPEN"
 
+            # Compact entry analysis snapshot so traders can audit WHY this setup was taken after Win/BE/Loss
+            fta = meta.get("full_ta") or {}
+            fta_ind = fta.get("indicators") or {}
+            fta_st = fta.get("structure") or {}
+            fta_vp = fta.get("volume_profile") or {}
+            fta_fib = fta.get("fibonacci") or {}
+            fta_cats = fta.get("category_scores") or {}
+            bt_at_entry = meta.get("backtest") or {}
+            mtf_at_entry = meta.get("mtf") or {}
+            conf_at_entry = meta.get("confluence") or {}
+            reg = market_regime or {}
+
+            analysis_snapshot = {
+                "reasons": list(meta.get("reasons") or [])[:8],
+                "sl_distance_pct": round(abs(entry - sl) / entry * 100.0, 2),
+                "tp_distance_pct": round(abs(tp - entry) / entry * 100.0, 2),
+                "btc_regime": reg.get("regime", ""),
+                "btc_price": reg.get("btc_price", 0),
+                "btc_24h_pct": reg.get("btc_24h_pct", 0),
+                "mtf_4h": mtf_at_entry.get("tf_4h", ""),
+                "mtf_1d": mtf_at_entry.get("tf_1d", ""),
+                "mtf_alignment": mtf_at_entry.get("alignment", ""),
+                "confluence_count": int(conf_at_entry.get("count", 1)),
+                "confluence_strategies": list(conf_at_entry.get("strategies") or []),
+                "funding_8h_pct": fut.get("funding", {}).get("rate_8h_pct", 0.0),
+                "open_interest_usd": fut.get("open_interest_usd", 0.0),
+                "bt_win_rate": bt_at_entry.get("win_rate"),
+                "bt_profit_factor": bt_at_entry.get("profit_factor"),
+                "bt_expectancy": bt_at_entry.get("expectancy"),
+                "bt_trades": bt_at_entry.get("total_trades", 0),
+                "ta_score": fta.get("score"),
+                "ta_rating": fta.get("rating", ""),
+                "ta_cats": fta_cats,
+                "ta_indicators": {
+                    "supertrend": fta_ind.get("supertrend", ""),
+                    "ichimoku": fta_ind.get("ichimoku", ""),
+                    "rsi_14": fta_ind.get("rsi_14"),
+                    "mfi_14": fta_ind.get("mfi_14"),
+                    "adx_14": fta_ind.get("adx_14"),
+                    "obv_bias": fta_ind.get("obv_bias", ""),
+                    "poc": fta_vp.get("poc"),
+                    "fib_618": fta_fib.get("fib_618"),
+                    "structure": fta_st.get("structure", ""),
+                    "pattern": (
+                        fta_st.get("wyckoff")
+                        if fta_st.get("wyckoff") not in (None, "", "none")
+                        else fta_st.get("bos")
+                        if fta_st.get("bos") not in (None, "", "none")
+                        else fta_st.get("divergence")
+                        if fta_st.get("divergence") not in (None, "", "none")
+                        else fta_st.get("candle_pattern", "")
+                    ),
+                },
+            }
+
             records.insert(
                 0,
                 {
@@ -587,6 +673,11 @@ class LiveHistoryTracker:
                     "realized_spot_pct": 0.0,
                     "realized_lev_roe_pct": 0.0,
                     "max_adverse_pct": 0.0,
+                    "max_favorable_pct": 0.0,
+                    "max_favorable_r": 0.0,
+                    "duration_min": 0,
+                    "outcome_summary": "",
+                    "analysis": analysis_snapshot,
                 },
             )
             active_symbols.add(symbol)
