@@ -920,7 +920,7 @@ def generate_html(payload: Dict) -> str:
   <section class="view" id="view-backtest">
     <div class="page-sheet">
       <h1 class="sheet-title">Walk-forward backtests</h1>
-      <p class="sheet-sub">Historical Binance candles with 0.08% fee modeling, 0.9R breakeven lock, and intra-candle MAE liquidation simulation.</p>
+      <p class="sheet-sub">Historical Binance candles with 0.08% fee modeling, 0.95R breakeven lock, and intra-candle MAE liquidation simulation.</p>
 
       <div class="charts-2col">
         <div class="chart-wrap">
@@ -985,14 +985,14 @@ def generate_html(payload: Dict) -> str:
   <section class="view" id="view-history">
     <div class="page-sheet">
       <h1 class="sheet-title">Live signal history</h1>
-      <p class="sheet-sub">Forward-test journal graded automatically against real Binance candles with 1.05R breakeven lock. Paper equity starts at $10 (20% compounding margin, max 4 concurrent positions, max 2 per direction) with BTC regime &amp; positive-backtest edge filters.</p>
+      <p class="sheet-sub">v3 Orderflow + Quant Alpha forward-test journal graded automatically against real Binance candles (0.95R breakeven lock, &ge;$15M 24h liquidity gate). Paper equity starts at $10 (15% compounding margin, max 4 concurrent positions, max 2 per direction).</p>
 
       <div class="stat-strip tnum" id="histSummaryStrip"></div>
 
       <div class="chart-wrap" style="margin-bottom:24px">
-        <div class="sec-head"><span>$10 micro paper equity curve</span><span id="eqCurveMeta">20% compounding margin per trade</span></div>
+        <div class="sec-head"><span>$10 micro paper equity curve</span><span id="eqCurveMeta">15% compounding margin per trade</span></div>
         <div class="chart-box" id="eqChartBox"><canvas id="equityChart"></canvas></div>
-        <div class="eq-empty" id="eqEmptyNote" style="display:none">Live tracking is active. Signals logged in this scan are being monitored and the equity curve will plot as soon as trades close at TP, 1.05R BE, or SL.</div>
+        <div class="eq-empty" id="eqEmptyNote" style="display:none">Live tracking is active. Signals logged in this scan are being monitored and the equity curve will plot as soon as trades close at TP, 0.95R BE, or SL.</div>
       </div>
 
       <div class="hist-controls">
@@ -1473,7 +1473,7 @@ def generate_html(payload: Dict) -> str:
 
       const entry = Number(s.entry_price || 0);
       const sl = Number(s.stop_loss || 0);
-      const bePrice = isLong ? entry + Math.abs(entry - sl) * 1.05 : entry - Math.abs(entry - sl) * 1.05;
+      const bePrice = isLong ? entry + Math.abs(entry - sl) * 0.95 : entry - Math.abs(entry - sl) * 0.95;
       const liveMovePct = nowP > 0 && entry > 0 ? ((isLong ? (nowP - entry) : (entry - nowP)) / entry) * 100 : null;
       const tvUrl = `https://www.tradingview.com/chart/?symbol=BINANCE:${{encodeURIComponent(s.symbol)}}&interval=${{tf === "5m" ? "5" : tf === "15m" ? "15" : "60"}}`;
 
@@ -1577,7 +1577,7 @@ def generate_html(payload: Dict) -> str:
             ${{nowP > 0 ? `<div class="ledger-row"><span class="k">Live market price</span><span class="v">${{fmtPrice(nowP)}}${{liveMovePct !== null && !isLimit ? ` <span class="${{liveMovePct >= 0 ? "pos" : "neg"}}">(${{liveMovePct >= 0 ? "+" : ""}}${{liveMovePct.toFixed(2)}}%)</span>` : ""}}</span></div>` : ""}}
             <div class="ledger-row"><span class="k">${{isLimit ? "Limit entry" : "Entry price"}}</span><span class="v">${{fmtPrice(entry)}}</span></div>
             <div class="ledger-row"><span class="k">Stop loss</span><span class="v neg">${{fmtPrice(sl)}} (-${{sim.slDistPct.toFixed(2)}}%)</span></div>
-            <div class="ledger-row"><span class="k">Breakeven trigger (1.05R)</span><span class="v warn">${{fmtPrice(bePrice)}}</span></div>
+            <div class="ledger-row"><span class="k">Breakeven trigger (0.95R)</span><span class="v warn">${{fmtPrice(bePrice)}}</span></div>
             <div class="ledger-row"><span class="k">Take profit</span><span class="v pos">${{fmtPrice(s.take_profit)}} (+${{sim.tpDistPct.toFixed(2)}}%)</span></div>
           </div>
         </div>
@@ -1613,6 +1613,7 @@ def generate_html(payload: Dict) -> str:
           <div class="ledger-2col tnum">
             <div class="ledger-row"><span class="k">Funding 8h</span><span class="v">${{fundRate >= 0 ? "+" : ""}}${{fundRate.toFixed(4)}}%${{fundLive ? " live" : ""}}</span></div>
             <div class="ledger-row"><span class="k">Open interest</span><span class="v">${{fmtUsd(fut.open_interest_usd)}}</span></div>
+            ${{meta.taker_buy_ratio != null ? `<div class="ledger-row"><span class="k">Taker buy flow</span><span class="v ${{Number(meta.taker_buy_ratio) >= 0.52 ? "pos" : Number(meta.taker_buy_ratio) <= 0.48 ? "neg" : ""}}">${{(Number(meta.taker_buy_ratio) * 100).toFixed(1)}}%</span></div><div class="ledger-row"><span class="k">24h volume</span><span class="v">${{fmtUsd(meta.volume_24h_usd)}}</span></div>` : ""}}
             <div class="ledger-row"><span class="k">4h / 1d trend</span><span class="v">${{esc(mtf.tf_4h || "—")}} / ${{esc(mtf.tf_1d || "—")}}</span></div>
             <div class="ledger-row"><span class="k">Backtest</span><span class="v">${{bt.total_trades ? (Number(bt.win_rate || 0) * 100).toFixed(1) + "% (" + bt.total_trades + ")" : "—"}}</span></div>
           </div>
@@ -1762,7 +1763,7 @@ def generate_html(payload: Dict) -> str:
         <div class="stat-cell">
           <div class="stat-k">Paper balance ($10 start)</div>
           <div class="stat-v ${{curBal >= startBal ? "pos" : "neg"}}">$${{curBal.toFixed(2)}}</div>
-          <div class="stat-s">${{retPct >= 0 ? "+" : ""}}${{retPct.toFixed(1)}}% net (20% compounding)</div>
+          <div class="stat-s">${{retPct >= 0 ? "+" : ""}}${{retPct.toFixed(1)}}% net (${{Number(s.margin_fraction_pct ?? 15).toFixed(0)}}% compounding)</div>
         </div>
         <div class="stat-cell">
           <div class="stat-k">Forward win rate</div>
@@ -1811,7 +1812,7 @@ def generate_html(payload: Dict) -> str:
         return;
       }}
 
-      const marginFrac = Number(s.margin_fraction_pct ?? 20) / 100.0;
+      const marginFrac = Number(s.margin_fraction_pct ?? 15) / 100.0;
       const estMargin = curBal * marginFrac;
 
       function liveMetricsFor(r) {{
@@ -1993,7 +1994,7 @@ def generate_html(payload: Dict) -> str:
       const fallbackSummary = r.status === "WIN"
         ? `Hit Take Profit at ${{fmtPrice(r.exit_price)}} (${{spotPct >= 0 ? "+" : ""}}${{spotPct.toFixed(2)}}% spot, ${{roe >= 0 ? "+" : ""}}${{roe.toFixed(1)}}% ROE at ${{lev}}x).`
         : r.status === "BE"
-        ? `Armed breakeven lock after moving past 1.05R, then closed near entry (${{spotPct >= 0 ? "+" : ""}}${{spotPct.toFixed(2)}}% spot).`
+        ? `Armed breakeven lock after moving past 0.95R, then closed near entry (${{spotPct >= 0 ? "+" : ""}}${{spotPct.toFixed(2)}}% spot).`
         : r.status === "LOSS"
         ? `Stopped out at ${{fmtPrice(r.exit_price)}} (-${{Math.abs(spotPct).toFixed(2)}}% spot, ${{roe.toFixed(1)}}% ROE at ${{lev}}x).`
         : r.status === "LIQ"
@@ -2029,6 +2030,7 @@ def generate_html(payload: Dict) -> str:
               <div class="ledger-row"><span class="k">Confluence</span><span class="v">${{an.confluence_count || 1}}x</span></div>
               <div class="ledger-row"><span class="k">Backtest WR/PF</span><span class="v">${{an.bt_trades ? `${{(Number(an.bt_win_rate || 0) * 100).toFixed(0)}}% / ${{Number(an.bt_profit_factor || 0).toFixed(2)}} (${{an.bt_trades}}t)` : "—"}}</span></div>
               <div class="ledger-row"><span class="k">Funding 8h</span><span class="v">${{Number(an.funding_8h_pct || 0) >= 0 ? "+" : ""}}${{Number(an.funding_8h_pct || 0).toFixed(4)}}%</span></div>
+              ${{an.taker_buy_ratio != null ? `<div class="ledger-row"><span class="k">Taker buy flow</span><span class="v">${{(Number(an.taker_buy_ratio) * 100).toFixed(1)}}%</span></div><div class="ledger-row"><span class="k">24h volume</span><span class="v">${{fmtUsd(an.volume_24h_usd)}}</span></div>` : ""}}
               <div class="ledger-row"><span class="k">Supertrend</span><span class="v">${{esc(ind.supertrend || "—")}}</span></div>
               <div class="ledger-row"><span class="k">Ichimoku</span><span class="v">${{esc(String(ind.ichimoku || "—").replace(/_/g, " "))}}</span></div>
               <div class="ledger-row"><span class="k">RSI 14 / ADX</span><span class="v">${{ind.rsi_14 ?? "—"}} / ${{ind.adx_14 ?? "—"}}</span></div>
@@ -2079,7 +2081,7 @@ def generate_html(payload: Dict) -> str:
             <div class="ledger-row"><span class="k">${{r.entry_type === "limit" ? "Limit entry" : "Entry price"}}</span><span class="v">${{fmtPrice(entry)}}</span></div>
             <div class="ledger-row"><span class="k">${{isClosed ? "Exit price" : "Current price"}}</span><span class="v">${{exitOrNow ? fmtPrice(exitOrNow) : "—"}}</span></div>
             <div class="ledger-row"><span class="k">Stop loss</span><span class="v neg">${{fmtPrice(sl)}} (-${{slDist.toFixed(2)}}%)</span></div>
-            <div class="ledger-row"><span class="k">Breakeven trigger (1.05R)</span><span class="v warn">${{r.be_trigger_price ? fmtPrice(r.be_trigger_price) : "—"}} ${{r.be_armed ? "(Armed)" : ""}}</span></div>
+            <div class="ledger-row"><span class="k">Breakeven trigger (0.95R)</span><span class="v warn">${{r.be_trigger_price ? fmtPrice(r.be_trigger_price) : "—"}} ${{r.be_armed ? "(Armed)" : ""}}</span></div>
             <div class="ledger-row"><span class="k">Take profit</span><span class="v pos">${{fmtPrice(tp)}} (+${{tpDist.toFixed(2)}}%)</span></div>
             <div class="ledger-row"><span class="k">Liquidation price</span><span class="v">${{fmtPrice(r.liq_price)}}</span></div>
           </div>
@@ -2090,7 +2092,7 @@ def generate_html(payload: Dict) -> str:
           <div class="ledger-2col tnum">
             <div class="ledger-row"><span class="k">Peak profit (MFE)</span><span class="v pos">+${{mfePct.toFixed(2)}}% (${{mfeR.toFixed(2)}}R)</span></div>
             <div class="ledger-row"><span class="k">Max drawdown (MAE)</span><span class="v neg">-${{maePct.toFixed(2)}}%</span></div>
-            <div class="ledger-row"><span class="k">Paper margin</span><span class="v">${{r.paper_margin_usd != null ? "$" + Number(r.paper_margin_usd).toFixed(2) : "20% eq"}}</span></div>
+            <div class="ledger-row"><span class="k">Paper margin</span><span class="v">${{r.paper_margin_usd != null ? "$" + Number(r.paper_margin_usd).toFixed(2) : `${{Number(histData.summary?.margin_fraction_pct ?? 15).toFixed(0)}}% eq`}}</span></div>
             <div class="ledger-row"><span class="k">Paper PnL</span><span class="v ${{pnlUsd !== null ? (pnlUsd >= 0 ? "pos" : "neg") : ""}}">${{pnlUsd !== null ? `${{pnlUsd >= 0 ? "+" : ""}}$${{pnlUsd.toFixed(2)}}` : "Open"}}</span></div>
             <div class="ledger-row"><span class="k">Balance after</span><span class="v">${{r.paper_balance_after != null ? "$" + Number(r.paper_balance_after).toFixed(2) : "—"}}</span></div>
             <div class="ledger-row"><span class="k">Fee modeled</span><span class="v">${{feePct.toFixed(2)}}% RT</span></div>

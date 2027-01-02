@@ -84,11 +84,11 @@ strategies:
       zscore_period: 20
       zscore_threshold: 1.5
       atr_sl_mult: 1.85
-      rr_target: 1.65
+      rr_target: 1.45
     min_score: 0.55
 
   momentum:
-    enabled: true
+    enabled: false
     weight: 1.0
     params:
       ema_fast: 12
@@ -101,7 +101,7 @@ strategies:
     min_score: 0.55
 
   breakout:
-    enabled: true
+    enabled: false
     weight: 0.9
     params:
       donchian_period: 20
@@ -112,7 +112,7 @@ strategies:
     min_score: 0.55
 
   volatility:
-    enabled: true
+    enabled: false
     weight: 0.8
     params:
       keltner_period: 20
@@ -124,7 +124,7 @@ strategies:
     min_score: 0.55
 
   trend_following:
-    enabled: true
+    enabled: false
     weight: 1.0
     params:
       ema_trend: 200
@@ -138,7 +138,7 @@ strategies:
     min_score: 0.55
 
   volume_breakout:
-    enabled: true
+    enabled: false
     weight: 1.0
     params:
       volume_lookback: 20
@@ -153,7 +153,7 @@ strategies:
 
   mean_reversion_scalp:
     enabled: true
-    weight: 0.8
+    weight: 1.0
     params:
       bb_period: 20
       bb_std: 2.2
@@ -162,73 +162,73 @@ strategies:
       rsi_extreme_high: 75
       holding_periods: 12
       atr_sl_mult: 1.75
-      rr_target: 1.55
+      rr_target: 1.45
     min_score: 0.55
 
   high_lev_sniper:
     enabled: true
-    weight: 1.1
+    weight: 1.15
     params:
       timeframe: "15m"
       max_symbols: 30              # Top 30 liquid perpetual pairs
       ema_fast: 9
       ema_mid: 21
       ema_slow: 50
-      ema_htf: 200                 # 1h macro trend gate on 15m candles
+      ema_htf: 200
       rsi_period: 7
-      vwap_period: 24
-      atr_sl_mult: 1.70
+      vwap_period: 36              # 9h rolling VWAP on 15m
+      atr_sl_mult: 1.50
       min_sl_pct: 0.009            # 0.9% noise-proof 15m SL
       max_sl_pct: 0.020            # 2.0% max SL
-      rr_target: 1.65
+      rr_target: 1.85
     min_score: 0.55
 
   scalp_50x:
     enabled: true
-    weight: 1.15
+    weight: 1.20
     params:
       timeframe: "5m"
       max_symbols: 25              # Top 25 ultra-liquid perpetual pairs
       ema_fast: 9
       ema_mid: 21
       ema_slow: 50
-      ema_htf: 200                 # ~16.7h macro trend gate on 5m candles
+      ema_htf: 200
       rsi_period: 7
-      vwap_period: 48              # 4h rolling VWAP on 5m
-      sweep_lookback: 12
-      atr_sl_mult: 1.55
+      vwap_period: 36              # 3h rolling VWAP on 5m
+      atr_sl_mult: 1.50
       min_sl_pct: 0.0060           # 0.60% noise-proof 50x SL
       max_sl_pct: 0.0095           # 0.95% max SL (always < ~1.50% 50x liq)
-      rr_target: 1.55              # Achievable 5m target (stops BE choking!)
+      rr_target: 1.85
     min_score: 0.55
 
   ultra_100x:
     enabled: true
-    weight: 1.15
+    weight: 1.0
     params:
       timeframe: "5m"
-      max_symbols: 15              # Top 15 tightest-spread majors/perps
+      max_symbols: 15              # Calm majors only (excluded from $10 paper journal)
       ema_mid: 21
       ema_slow: 50
       ema_htf: 200
-      vwap_period: 48
-      swing_lookback: 24
-      atr_sl_mult: 1.00
+      vwap_period: 36
+      atr_sl_mult: 0.85
       min_sl_pct: 0.0028           # 0.28% surgical 100x-native SL
       max_sl_pct: 0.0038           # 0.38% max SL (always < ~0.50% 100x liq)
-      max_atr_pct: 0.0060          # Only calm, tight-spread pairs
-      rr_target: 1.75
+      max_atr_pct: 0.0028          # Ultra-calm majors only
+      rr_target: 1.90
     min_score: 0.55
 
   smart_ta_confluence:
     enabled: true
     weight: 1.2
     params:
-      min_consensus: 7             # Strict 7+ agreeing TA + Structure signals + EMA200 pullback
-      atr_sl_mult: 1.85
-      min_sl_pct: 0.014            # 1.4% noise-proof structural SL
+      bb_period: 20
+      bb_std: 2.1
+      rsi_period: 7
+      atr_sl_mult: 1.80
+      min_sl_pct: 0.012            # 1.2% noise-proof structural SL
       max_sl_pct: 0.032            # 3.2% max SL cap
-      rr_target: 1.70              # Achievable 1.7:1 structural target
+      rr_target: 1.50
     min_score: 0.58
 
 # === Backtest ===
@@ -236,7 +236,7 @@ backtest:
   max_symbols: 40                 # Walk-forward top N liquid symbols per run
   fee_round_trip_pct: 0.0008      # 0.08% taker fee + slippage estimate
   trade_notional_usd: 1000.0      # Normalized per-trade notional USD
-  breakeven_at_r: 1.05            # Give winning trades room past 1R before locking BE (+0.15%)
+  breakeven_at_r: 0.95            # Lock BE (+0.15%) at 0.95R (empirically optimal across 1h MR & 5m/15m Orderflow)
   breakeven_lock_pct: 0.0015
   simulate_leverages: [5, 10, 20, 50, 100]
 
@@ -278,7 +278,7 @@ futures:
   liq_buffer_pct: 0.10             # 10% safety buffer from SL to liquidation price
   fee_round_trip_pct: 0.0009       # ~0.09% taker fee open+close
   micro_budget_usd: 10.0           # Micro-capital mode (<$10 entry planner)
-  max_sl_margin_risk_pct: 0.30     # Cap recommended SL loss at <=30% of isolated margin!
+  max_sl_margin_risk_pct: 0.25     # Cap recommended SL loss at <=25% of isolated margin!
   position_size_pct: 0.02          # 2% of portfolio per trade
   portfolio_value_usdt: 10         # Default micro-capital portfolio ($10)
 
@@ -291,14 +291,16 @@ futures:
 # === Live Signal History & Paper Portfolio ($10 Micro Compounding) ===
 history:
   enabled: true
-  schema_version: 2                # Clean v2 reset after BTC regime gate + concurrent slot cap
+  schema_version: 3                # Clean v3 reset: Quant Orderflow Alpha engine + >=$15M liquidity gate
   local_path: "data/history/history.json"
   remote_url: "https://kurniawanjonathan77-cmyk.github.io/strategy-screener/history.json"
   max_records: 500
-  max_concurrent_open: 4           # Real $10 micro-account cap: max 4 open positions at once (no 54-trade wipeout!)
+  max_concurrent_open: 4           # Real $10 micro-account cap: max 4 open positions at once
   max_same_direction: 2            # Max 2 correlated trades in the same direction (Long/Short)
+  min_volume_24h_usd: 15000000     # Block illiquid low-cap traps (<$15M 24h volume) from paper journal
+  exclude_experimental: true       # Exclude experimental 100x limit setups from automated $10 paper journal
   paper_start_balance_usd: 10.0
-  paper_margin_fraction: 0.20      # 20% of equity per trade ($2 initial margin on $10)
+  paper_margin_fraction: 0.15      # 15% of equity per trade ($1.50 initial margin on $10 — optimal Kelly sizing)
 
 # === Optional Alerts (configured via GitHub Secrets) ===
 alerts:

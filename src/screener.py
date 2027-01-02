@@ -514,54 +514,80 @@ class StrategyScreener:
         def _enrich_and_collect(symbol: str, strategy_name: str, signal: Signal, timeframe: str):
             stats_24h = self.symbol_24h_stats.get(symbol, {})
             coin_chg_24h = float(stats_24h.get("price_change_pct_24h", 0.0))
-            is_mr = "mean_reversion" in strategy_name
+            is_mr = strategy_name in ("mean_reversion", "mean_reversion_scalp", "smart_ta_confluence")
 
             mtf_eval = None
             if mtf_enabled and symbol in mtf_cache:
                 mtf_eval = evaluate_mtf_alignment(signal.direction, strategy_name, mtf_cache[symbol])
-                # Hard MTF gate: never fire trend/scalp/confluence setups fighting BOTH 4h and 1d!
+                # Hard MTF gate for intraday momentum/scalp (never fight both 4h & 1d)
                 if (not is_mr) and mtf_eval.get("alignment") == "counter_trend":
                     return
                 signal.confidence = max(0.1, min(0.90, signal.confidence + mtf_eval["confidence_adj"]))
                 signal.metadata["mtf"] = mtf_eval
 
-            # Hard Macro BTC Regime Gate
+            # Strategy-Specific Macro BTC Regime Gate (regime-detection-and-adaptation):
+            # - 1h Mean Reversion thrives on normal -2% to -5% dips; only halt Longs in severe panic (<= -6%)
+            #   and halt Shorts in strong parabolic breakouts (>= +4%).
+            # - 15m/5m Orderflow Momentum must align with BTC regime unless coin is a strong relative outperformer.
             if enforce_btc_gate:
                 coin_4h = (mtf_eval or {}).get("tf_4h", "neutral")
                 coin_1d = (mtf_eval or {}).get("tf_1d", "neutral")
-                if btc_bearish and signal.direction == "long":
-                    strong_outperformer = (
-                        (coin_chg_24h >= btc_24h + 4.0)
-                        and coin_4h == "bullish"
-                        and coin_1d == "bullish"
-                    )
-                    mr_safe_bounce = is_mr and coin_4h != "bearish"
-                    if not (strong_outperformer or mr_safe_bounce):
+                if is_mr:
+                    if signal.direction == "long" and btc_24h <= -6.0:
                         return
-                elif btc_strong_bull and signal.direction == "short":
-                    strong_underperformer = (
-                        (coin_chg_24h <= btc_24h - 4.0)
-                        and coin_4h == "bearish"
-                        and coin_1d == "bearish"
-                    )
-                    if not strong_underperformer:
+                    if signal.direction == "short" and btc_24h >= 4.0:
                         return
+                else:
+                    if btc_bearish and signal.direction == "long":
+                        strong_outperformer = (
+                            (coin_chg_24h >= btc_24h + 4.0)
+                            and coin_4h == "bullish"
+                            and coin_1d == "bullish"
+                        )
+                        if not strong_outperformer:
+                            return
+                    elif btc_strong_bull and signal.direction == "short":
+                        strong_underperformer = (
+                            (coin_chg_24h <= btc_24h - 4.0)
+                            and coin_4h == "bearish"
+                            and coin_1d == "bearish"
+                        )
+                        if not strong_underperformer:
+                            return
+
+            # Funding Rate Crowding Filter (crypto-specific-strategy-pitfalls):
+            # Block crowded longs (> +0.05%/8h) and crowded shorts (< -0.05%/8h)
+            live_fut = self.live_futures.get(symbol)
+            if live_fut is not None:
+                fr = float(live_fut.funding_rate_8h)
+                if signal.direction == "long" and fr > 0.0005:
+                    return
+                if signal.direction == "short" and fr < -0.0005:
+                    return
 
             # Attach Full 20+ Indicator TA & Market Structure Consensus
+            # Note: Mean-reversion Longs are intentionally oversold (low TA score), so only apply
+            # directional TA veto to momentum/trend strategies!
             ta_summary = full_ta_cache.get(symbol)
             if ta_summary:
                 signal.metadata["full_ta"] = ta_summary
                 ta_score = int(ta_summary.get("score", 50))
-                if signal.direction == "long":
-                    if ta_score >= 65:
-                        signal.confidence = min(0.90, signal.confidence + 0.04)
-                    elif ta_score <= 38:
-                        return  # Never fire LONG when 20+ TA consensus is clearly bearish
-                elif signal.direction == "short":
-                    if ta_score <= 35:
-                        signal.confidence = min(0.90, signal.confidence + 0.04)
-                    elif ta_score >= 62:
-                        return  # Never fire SHORT when 20+ TA consensus is clearly bullish
+                if is_mr:
+                    if signal.direction == "long" and ta_score <= 35:
+                        signal.confidence = min(0.90, signal.confidence + 0.03)
+                    elif signal.direction == "short" and ta_score >= 65:
+                        signal.confidence = min(0.90, signal.confidence + 0.03)
+                else:
+                    if signal.direction == "long":
+                        if ta_score >= 65:
+                            signal.confidence = min(0.90, signal.confidence + 0.04)
+                        elif ta_score <= 38:
+                            return  # Never fire momentum LONG when 20+ TA consensus is clearly bearish
+                    elif signal.direction == "short":
+                        if ta_score <= 35:
+                            signal.confidence = min(0.90, signal.confidence + 0.04)
+                        elif ta_score >= 62:
+                            return  # Never fire momentum SHORT when 20+ TA consensus is clearly bullish
 
             # Positive Backtest Edge Gate + Honest Confidence Calibration
             bt_info = bt_map.get((strategy_name, symbol), {})
@@ -586,15 +612,13 @@ class StrategyScreener:
                     return
                 signal.confidence = min(signal.confidence, 0.72)
 
-            if is_chop:
+            if is_chop and not is_mr:
                 signal.confidence = min(signal.confidence, 0.78)
 
             if signal.confidence < screening_cfg["min_confidence"]:
                 return
             if signal.risk_reward < screening_cfg["min_risk_reward"]:
                 return
-
-            live_fut = self.live_futures.get(symbol)
 
             signal.metadata["timeframe"] = signal.metadata.get("timeframe", timeframe)
             signal.metadata["backtest"] = bt_info

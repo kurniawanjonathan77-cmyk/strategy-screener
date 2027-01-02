@@ -58,7 +58,7 @@ def _status_rank(status: str) -> int:
 def compute_paper_equity(
     records: List[Dict],
     start_balance: float = 10.0,
-    margin_fraction: float = 0.20,
+    margin_fraction: float = 0.15,
 ) -> Dict:
     """
     Compute fixed micro-account ($10 start, 20% = $2 initial margin/trade compounding)
@@ -194,7 +194,7 @@ class LiveHistoryTracker:
         self.config = config
         hist_cfg = config.get("history", {})
         self.enabled = bool(hist_cfg.get("enabled", True))
-        self.schema_version = int(hist_cfg.get("schema_version", 2))
+        self.schema_version = int(hist_cfg.get("schema_version", 3))
         self.local_path = Path(hist_cfg.get("local_path", "data/history/history.json"))
         self.remote_url = str(
             hist_cfg.get(
@@ -205,11 +205,13 @@ class LiveHistoryTracker:
         self.max_records = int(hist_cfg.get("max_records", 500))
         self.max_concurrent_open = int(hist_cfg.get("max_concurrent_open", 4))
         self.max_same_direction = int(hist_cfg.get("max_same_direction", 2))
+        self.min_volume_24h_usd = float(hist_cfg.get("min_volume_24h_usd", 15_000_000.0))
+        self.exclude_experimental = bool(hist_cfg.get("exclude_experimental", True))
         self.start_balance = float(hist_cfg.get("paper_start_balance_usd", 10.0))
-        self.margin_fraction = float(hist_cfg.get("paper_margin_fraction", 0.20))
+        self.margin_fraction = float(hist_cfg.get("paper_margin_fraction", 0.15))
 
         bt_cfg = config.get("backtest", {})
-        self.breakeven_at_r = float(bt_cfg.get("breakeven_at_r", 1.05))
+        self.breakeven_at_r = float(bt_cfg.get("breakeven_at_r", 0.95))
         self.breakeven_lock_pct = float(bt_cfg.get("breakeven_lock_pct", 0.0015))
 
     async def load_existing(self) -> List[Dict]:
@@ -556,6 +558,13 @@ class LiveHistoryTracker:
 
             cls = sig.metadata.get("leverage_class") or sig.metadata.get("futures", {}).get("leverage_class", "swing_5x_15x")
             meta = sig.metadata or {}
+            # Skip experimental setups (e.g., 100x limit) from automated $10 paper journal
+            if self.exclude_experimental and (meta.get("experimental") or sig.strategy == "ultra_100x"):
+                continue
+            # Liquidity gate: block illiquid micro-cap traps (<$15M 24h volume) when live volume is known
+            vol_24h = float(meta.get("volume_24h_usd") or 0.0)
+            if vol_24h > 0.0 and vol_24h < self.min_volume_24h_usd:
+                continue
             fut = meta.get("futures", {})
             entry = float(sig.entry_price)
             sl = float(sig.stop_loss)
@@ -611,6 +620,8 @@ class LiveHistoryTracker:
                 "confluence_strategies": list(conf_at_entry.get("strategies") or []),
                 "funding_8h_pct": fut.get("funding", {}).get("rate_8h_pct", 0.0),
                 "open_interest_usd": fut.get("open_interest_usd", 0.0),
+                "taker_buy_ratio": meta.get("taker_buy_ratio"),
+                "volume_24h_usd": vol_24h,
                 "bt_win_rate": bt_at_entry.get("win_rate"),
                 "bt_profit_factor": bt_at_entry.get("profit_factor"),
                 "bt_expectancy": bt_at_entry.get("expectancy"),

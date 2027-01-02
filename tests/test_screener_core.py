@@ -414,15 +414,17 @@ class TestCoreFixes(unittest.TestCase):
 
     def test_live_history_grading_and_10_dollar_compounding_equity(self):
         cfg = make_test_config()
-        cfg["backtest"]["breakeven_at_r"] = 1.05
+        cfg["backtest"]["breakeven_at_r"] = 0.95
         cfg["history"] = {
             "enabled": True,
-            "schema_version": 2,
+            "schema_version": 3,
             "local_path": "/tmp/test_hist.json",
             "remote_url": "",
             "max_records": 500,
             "max_concurrent_open": 4,
             "max_same_direction": 2,
+            "min_volume_24h_usd": 15_000_000.0,
+            "exclude_experimental": True,
             "paper_start_balance_usd": 10.0,
             "paper_margin_fraction": 0.20,
         }
@@ -436,6 +438,7 @@ class TestCoreFixes(unittest.TestCase):
             confidence=0.82, risk_reward=2.0, timestamp=t0,
             metadata={
                 "timeframe": "5m", "leverage_class": "scalp_50x", "entry_type": "market",
+                "volume_24h_usd": 450_000_000.0, "taker_buy_ratio": 0.61,
                 "futures": {"leverage": {"suggested": 50}, "margin": {"maintenance_pct": 0.5}, "fee_round_trip_pct": 0.09},
             },
         )
@@ -446,42 +449,62 @@ class TestCoreFixes(unittest.TestCase):
             confidence=0.70, risk_reward=2.0, timestamp=t0,
             metadata={"timeframe": "5m", "leverage_class": "scalp_50x", "entry_type": "market", "futures": {"leverage": {"suggested": 50}}},
         )
-        # 3) Market LONG that touches 1.05R (+1.05%) on bar 1 then retraces to entry on bar 2 -> BE
+        # 3) Market LONG that touches 0.95R (+0.95%) on bar 1 then retraces to entry on bar 2 -> BE
         sig_be = Signal(
             symbol="SOLUSDT", strategy="smart_ta_confluence", direction="long",
             entry_price=100.0, stop_loss=99.0, take_profit=102.0,
             confidence=0.80, risk_reward=2.0, timestamp=t0,
             metadata={
                 "timeframe": "1h", "leverage_class": "swing_5x_15x", "entry_type": "market",
+                "volume_24h_usd": 220_000_000.0, "taker_buy_ratio": 0.55,
                 "futures": {"leverage": {"suggested": 10}, "margin": {"maintenance_pct": 0.5}, "fee_round_trip_pct": 0.09},
             },
         )
         # 4) 3rd LONG must be blocked by max_same_direction=2!
         sig_third_long = Signal(
-            symbol="AVAXUSDT", strategy="momentum", direction="long",
+            symbol="AVAXUSDT", strategy="mean_reversion", direction="long",
             entry_price=50.0, stop_loss=49.0, take_profit=52.0,
             confidence=0.75, risk_reward=2.0, timestamp=t0,
-            metadata={"timeframe": "1h", "leverage_class": "swing_5x_15x", "entry_type": "market", "futures": {"leverage": {"suggested": 10}}},
+            metadata={"timeframe": "1h", "leverage_class": "swing_5x_15x", "entry_type": "market", "volume_24h_usd": 50_000_000.0, "futures": {"leverage": {"suggested": 10}}},
         )
-        # 5) Limit SHORT that never gets touched past 6h expiry -> EXPIRED
+        # 5) Illiquid low-cap SHORT (<$15M vol) must be blocked by min_volume_24h_usd!
+        sig_illiquid = Signal(
+            symbol="MONUSDT", strategy="mean_reversion", direction="short",
+            entry_price=0.01, stop_loss=0.0103, take_profit=0.0095,
+            confidence=0.84, risk_reward=1.7, timestamp=t0,
+            metadata={"timeframe": "1h", "leverage_class": "swing_5x_15x", "entry_type": "market", "volume_24h_usd": 3_200_000.0, "futures": {"leverage": {"suggested": 8}}},
+        )
+        # 6) Experimental 100x limit must be excluded from automated $10 paper journal!
+        sig_100x = Signal(
+            symbol="XRPUSDT", strategy="ultra_100x", direction="short",
+            entry_price=2.0, stop_loss=2.006, take_profit=1.988,
+            confidence=0.88, risk_reward=2.0, timestamp=t0,
+            metadata={"timeframe": "5m", "leverage_class": "ultra_100x", "entry_type": "limit", "experimental": True, "volume_24h_usd": 300_000_000.0, "futures": {"leverage": {"suggested": 100}}},
+        )
+        # 7) Non-experimental Limit SHORT (50x scalp pullback) that never gets touched past 6h expiry -> EXPIRED
         sig_exp = Signal(
-            symbol="BTCUSDT", strategy="ultra_100x", direction="short",
-            entry_price=101.0, stop_loss=101.35, take_profit=100.3,
-            confidence=0.85, risk_reward=2.0, timestamp=t0,
+            symbol="BTCUSDT", strategy="scalp_50x", direction="short",
+            entry_price=101.0, stop_loss=101.7, take_profit=99.7,
+            confidence=0.85, risk_reward=1.85, timestamp=t0,
             metadata={
-                "timeframe": "5m", "leverage_class": "ultra_100x", "entry_type": "limit",
-                "futures": {"leverage": {"suggested": 100}, "margin": {"maintenance_pct": 0.4}, "fee_round_trip_pct": 0.06},
+                "timeframe": "5m", "leverage_class": "scalp_50x", "entry_type": "limit",
+                "volume_24h_usd": 1_200_000_000.0, "taker_buy_ratio": 0.41,
+                "futures": {"leverage": {"suggested": 50}, "margin": {"maintenance_pct": 0.5}, "fee_round_trip_pct": 0.06},
             },
         )
 
         records, added = tracker.record_new_signals(
-            [], [sig_win, sig_dup, sig_be, sig_third_long, sig_exp], now=t0,
+            [], [sig_win, sig_dup, sig_be, sig_third_long, sig_illiquid, sig_100x, sig_exp], now=t0,
             market_regime={"regime": "BULLISH", "btc_price": 90000.0, "btc_24h_pct": 1.5},
         )
-        self.assertEqual(added, 3)  # duplicate symbol AND 3rd same-direction long both blocked!
-        self.assertNotIn("AVAXUSDT", {r["symbol"] for r in records})
+        self.assertEqual(added, 3)  # duplicate, 3rd long, illiquid MON, and experimental 100x all blocked!
+        syms = {r["symbol"] for r in records}
+        self.assertNotIn("AVAXUSDT", syms)
+        self.assertNotIn("MONUSDT", syms)
+        self.assertNotIn("XRPUSDT", syms)
         self.assertIn("analysis", records[0])
         self.assertEqual(records[0]["analysis"]["btc_regime"], "BULLISH")
+        self.assertIsNotNone(records[0]["analysis"]["taker_buy_ratio"])
 
         idx_5m = pd.date_range("2027-01-01 10:05", periods=4, freq="5min", tz="UTC")
         df_eth = pd.DataFrame(
@@ -490,8 +513,8 @@ class TestCoreFixes(unittest.TestCase):
         )
         idx_1h = pd.date_range("2027-01-01 11:00", periods=3, freq="1h", tz="UTC")
         df_sol = pd.DataFrame(
-            # Bar 1 reaches 101.15 (>= 1.05R = 101.05) to arm BE; Bar 2 retraces to 99.8 hitting BE lock (100.15)
-            {"open": [100.0, 100.8, 100.0], "high": [101.15, 100.9, 100.2], "low": [99.6, 99.8, 99.9], "close": [100.8, 99.9, 100.0], "volume": [100]*3},
+            # Bar 1 reaches 101.05 (>= 0.95R = 100.95) to arm BE; Bar 2 retraces to 99.8 hitting BE lock (100.15)
+            {"open": [100.0, 100.8, 100.0], "high": [101.05, 100.9, 100.2], "low": [99.6, 99.8, 99.9], "close": [100.8, 99.9, 100.0], "volume": [100]*3},
             index=idx_1h,
         )
         df_btc = pd.DataFrame(
@@ -513,7 +536,7 @@ class TestCoreFixes(unittest.TestCase):
         self.assertTrue(by_sym["ETHUSDT"]["outcome_summary"])
         self.assertGreater(by_sym["ETHUSDT"]["max_favorable_pct"], 0)
         self.assertEqual(by_sym["SOLUSDT"]["status"], "BE")
-        self.assertGreaterEqual(by_sym["SOLUSDT"]["max_favorable_r"], 1.05)
+        self.assertGreaterEqual(by_sym["SOLUSDT"]["max_favorable_r"], 0.95)
         self.assertEqual(by_sym["BTCUSDT"]["status"], "EXPIRED")
 
         paper = compute_paper_equity(graded, start_balance=10.0, margin_fraction=0.20)

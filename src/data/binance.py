@@ -351,10 +351,14 @@ class BinanceClient:
         )
 
         df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms", utc=True)
-        for col in ["open", "high", "low", "close", "volume"]:
+        for col in ["open", "high", "low", "close", "volume", "taker_buy_base"]:
             df[col] = df[col].astype(float)
 
-        df = df[["timestamp", "open", "high", "low", "close", "volume"]]
+        df["taker_buy_ratio"] = (
+            df["taker_buy_base"] / df["volume"].replace(0, pd.NA)
+        ).astype(float).fillna(0.5).clip(0.0, 1.0)
+
+        df = df[["timestamp", "open", "high", "low", "close", "volume", "taker_buy_base", "taker_buy_ratio"]]
         df = df.set_index("timestamp").sort_index()
 
         self.cache.set(cache_key, df)
