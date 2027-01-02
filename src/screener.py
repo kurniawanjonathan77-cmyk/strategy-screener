@@ -466,55 +466,132 @@ class StrategyScreener:
                 except Exception as e:
                     logger.debug(f"Full TA summary error for {symbol}: {e}")
 
-        # Backtest lookup map
+        # Backtest lookup map + strategy-level aggregate edge
         bt_map: Dict[tuple, Dict] = {}
+        strat_pf_acc: Dict[str, List[float]] = defaultdict(list)
+        strat_exp_acc: Dict[str, List[float]] = defaultdict(list)
         for bt in self.all_backtests:
+            ov = bt["overall"]
             bt_map[(bt["strategy"], bt["symbol"])] = {
-                "win_rate": bt["overall"]["win_rate"],
-                "expectancy": bt["overall"]["expectancy"],
-                "sharpe": bt["overall"]["sharpe_ratio"],
-                "max_dd": bt["overall"]["max_drawdown"],
-                "profit_factor": bt["overall"]["profit_factor"],
-                "total_trades": bt["overall"]["total_trades"],
+                "win_rate": ov["win_rate"],
+                "non_loss_rate": ov.get("non_loss_rate", ov["win_rate"]),
+                "expectancy": ov["expectancy"],
+                "sharpe": ov["sharpe_ratio"],
+                "max_dd": ov["max_drawdown"],
+                "profit_factor": ov["profit_factor"],
+                "total_trades": ov["total_trades"],
                 "passes_filters": bt.get("passes_filters", False),
                 "leverage_sim": bt.get("leverage_sim", {}),
             }
+            if ov.get("total_trades", 0) >= 3:
+                strat_pf_acc[bt["strategy"]].append(float(ov["profit_factor"]))
+                strat_exp_acc[bt["strategy"]].append(float(ov["expectancy"]))
+
+        strat_avg_pf = {k: sum(v) / len(v) for k, v in strat_pf_acc.items() if v}
+        strat_avg_exp = {k: sum(v) / len(v) for k, v in strat_exp_acc.items() if v}
+
+        # Macro BTC Regime Gate (prevents 30+ altcoin LONGS getting wiped out during BTC dumps!)
+        enforce_btc_gate = bool(screening_cfg.get("enforce_btc_regime_gate", True))
+        btc_regime_str = str(self.market_regime.get("regime", "")).upper()
+        btc_24h = float(self.market_regime.get("btc_24h_pct", 0.0))
+        btc_1d = str(self.market_regime.get("tf_1d", "neutral"))
+        btc_4h = str(self.market_regime.get("tf_4h", "neutral"))
+        btc_bearish = (
+            ("BEAR" in btc_regime_str)
+            or (btc_1d == "bearish" and btc_24h <= -1.2)
+            or (btc_24h <= -2.5)
+        )
+        btc_strong_bull = (
+            ("RISK-ON" in btc_regime_str and btc_24h >= 1.5)
+            or (btc_1d == "bullish" and btc_4h == "bullish" and btc_24h >= 2.0)
+        )
+        is_chop = "CHOP" in btc_regime_str or "SIDEWAYS" in btc_regime_str
 
         raw_crypto_signals: List[Signal] = []
 
         def _enrich_and_collect(symbol: str, strategy_name: str, signal: Signal, timeframe: str):
+            stats_24h = self.symbol_24h_stats.get(symbol, {})
+            coin_chg_24h = float(stats_24h.get("price_change_pct_24h", 0.0))
+            is_mr = "mean_reversion" in strategy_name
+
+            mtf_eval = None
             if mtf_enabled and symbol in mtf_cache:
                 mtf_eval = evaluate_mtf_alignment(signal.direction, strategy_name, mtf_cache[symbol])
-                signal.confidence = max(0.1, min(0.95, signal.confidence + mtf_eval["confidence_adj"]))
+                # Hard MTF gate: never fire trend/scalp/confluence setups fighting BOTH 4h and 1d!
+                if (not is_mr) and mtf_eval.get("alignment") == "counter_trend":
+                    return
+                signal.confidence = max(0.1, min(0.90, signal.confidence + mtf_eval["confidence_adj"]))
                 signal.metadata["mtf"] = mtf_eval
 
-            # Attach Full 20+ Indicator TA & Market Structure Consensus + confidence alignment
+            # Hard Macro BTC Regime Gate
+            if enforce_btc_gate:
+                coin_4h = (mtf_eval or {}).get("tf_4h", "neutral")
+                coin_1d = (mtf_eval or {}).get("tf_1d", "neutral")
+                if btc_bearish and signal.direction == "long":
+                    strong_outperformer = (
+                        (coin_chg_24h >= btc_24h + 4.0)
+                        and coin_4h == "bullish"
+                        and coin_1d == "bullish"
+                    )
+                    mr_safe_bounce = is_mr and coin_4h != "bearish"
+                    if not (strong_outperformer or mr_safe_bounce):
+                        return
+                elif btc_strong_bull and signal.direction == "short":
+                    strong_underperformer = (
+                        (coin_chg_24h <= btc_24h - 4.0)
+                        and coin_4h == "bearish"
+                        and coin_1d == "bearish"
+                    )
+                    if not strong_underperformer:
+                        return
+
+            # Attach Full 20+ Indicator TA & Market Structure Consensus
             ta_summary = full_ta_cache.get(symbol)
             if ta_summary:
                 signal.metadata["full_ta"] = ta_summary
                 ta_score = int(ta_summary.get("score", 50))
                 if signal.direction == "long":
                     if ta_score >= 65:
-                        signal.confidence = min(0.96, signal.confidence + 0.05)
-                    elif ta_score <= 32:
-                        signal.confidence = max(0.1, signal.confidence - 0.08)
+                        signal.confidence = min(0.90, signal.confidence + 0.04)
+                    elif ta_score <= 38:
+                        return  # Never fire LONG when 20+ TA consensus is clearly bearish
                 elif signal.direction == "short":
                     if ta_score <= 35:
-                        signal.confidence = min(0.96, signal.confidence + 0.05)
-                    elif ta_score >= 68:
-                        signal.confidence = max(0.1, signal.confidence - 0.08)
+                        signal.confidence = min(0.90, signal.confidence + 0.04)
+                    elif ta_score >= 62:
+                        return  # Never fire SHORT when 20+ TA consensus is clearly bullish
+
+            # Positive Backtest Edge Gate + Honest Confidence Calibration
+            bt_info = bt_map.get((strategy_name, symbol), {})
+            bt_trades = int(bt_info.get("total_trades", 0))
+            bt_exp = float(bt_info.get("expectancy", 0.0))
+            bt_pf = float(bt_info.get("profit_factor", 0.0))
+            is_bt_positive = bool(bt_trades >= 4 and bt_exp > 0.0 and bt_pf >= 1.08)
+
+            if bt_trades >= 4:
+                if positive_bt_only and not is_bt_positive:
+                    return
+                if is_bt_positive:
+                    if bt_pf >= 1.5:
+                        signal.confidence = min(0.90, signal.confidence + 0.05)
+                    elif bt_pf >= 1.15:
+                        signal.confidence = min(0.86, signal.confidence + 0.02)
+                else:
+                    signal.confidence = min(signal.confidence, 0.54)
+            else:
+                # No per-pair history: check strategy-wide edge & cap confidence honestly
+                if positive_bt_only and strat_avg_exp.get(strategy_name, 0.0) < -0.0015:
+                    return
+                signal.confidence = min(signal.confidence, 0.72)
+
+            if is_chop:
+                signal.confidence = min(signal.confidence, 0.78)
 
             if signal.confidence < screening_cfg["min_confidence"]:
                 return
             if signal.risk_reward < screening_cfg["min_risk_reward"]:
                 return
 
-            bt_info = bt_map.get((strategy_name, symbol), {})
-            is_bt_positive = bool(bt_info.get("total_trades", 0) > 0 and bt_info.get("expectancy", 0.0) > 0.0)
-            if positive_bt_only and not is_bt_positive:
-                return
-
-            stats_24h = self.symbol_24h_stats.get(symbol, {})
             live_fut = self.live_futures.get(symbol)
 
             signal.metadata["timeframe"] = signal.metadata.get("timeframe", timeframe)

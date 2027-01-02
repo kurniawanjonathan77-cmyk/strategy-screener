@@ -24,11 +24,11 @@ from src.strategies.base import BaseStrategy, Signal, safe_float
 class SmartTAConfluenceStrategy(BaseStrategy):
     def __init__(self, config: dict):
         super().__init__("smart_ta_confluence", config)
-        self.min_consensus = int(self.params.get("min_consensus", 6))
-        self.atr_sl_mult = float(self.params.get("atr_sl_mult", 1.35))
-        self.min_sl_pct = float(self.params.get("min_sl_pct", 0.010))   # 1.0% tight structural SL
-        self.max_sl_pct = float(self.params.get("max_sl_pct", 0.025))   # 2.5% max SL cap
-        self.rr_target = float(self.params.get("rr_target", 2.5))       # Juicy 2.5:1 R:R!
+        self.min_consensus = int(self.params.get("min_consensus", 7))
+        self.atr_sl_mult = float(self.params.get("atr_sl_mult", 1.85))
+        self.min_sl_pct = float(self.params.get("min_sl_pct", 0.014))   # 1.4% noise-proof SL
+        self.max_sl_pct = float(self.params.get("max_sl_pct", 0.032))   # 3.2% max SL cap
+        self.rr_target = float(self.params.get("rr_target", 1.70))      # Realistic achievable 1.7:1 R:R
 
     def calculate_indicators(self, df: pd.DataFrame) -> pd.DataFrame:
         out = compute_full_ta_indicators(df)
@@ -86,8 +86,16 @@ class SmartTAConfluenceStrategy(BaseStrategy):
         short_votes = 0
         reasons = []
 
-        # === BULLISH MULTI-INDICATOR + STRUCTURE CONFLUENCE ===
-        if bull_close and price > ema50 and 40 <= rsi <= 68:
+        # Anti-chase check: never enter far extended away from EMA20 (> 1.25 ATR)
+        dist_ema20_atr = abs(price - ema20) / max(atr, price * 0.002)
+        not_overextended = dist_ema20_atr <= 1.25
+        prev_low = safe_float(prev["low"], price)
+        prev_high = safe_float(prev["high"], price)
+        long_pullback = (prev_low <= max(ema20, vwap) * 1.008) or (prev_rsi <= 48 and rsi > prev_rsi)
+        short_pullback = (prev_high >= min(ema20, vwap) * 0.992) or (prev_rsi >= 52 and rsi < prev_rsi)
+
+        # === BULLISH MULTI-INDICATOR + STRUCTURE CONFLUENCE (STRICT MACRO EMA200 + PULLBACK) ===
+        if bull_close and price > ema200 and ema50 > ema200 and price > ema50 and 42 <= rsi <= 64 and adx >= 18 and not_overextended and long_pullback:
             if st_dir > 0:
                 long_votes += 2
                 reasons.append("Supertrend Bull")
@@ -106,19 +114,15 @@ class SmartTAConfluenceStrategy(BaseStrategy):
             if rsi > prev_rsi and cci > 0:
                 long_votes += 1
                 reasons.append(f"RSI({rsi:.0f}) + CCI bull")
-            if price > ema200 and adx >= 18:
-                long_votes += 1
-                reasons.append(f"Macro EMA200 + ADX({adx:.0f})")
-            if vol_ratio >= 1.25:
+            if vol_ratio >= 1.20:
                 long_votes += 1
                 reasons.append(f"Vol {vol_ratio:.1f}x")
-            # Bonus trigger: pullback near EMA20/VWAP bounce (better entry price -> tighter SL!)
-            if safe_float(prev["low"], price) <= max(ema20, vwap) * 1.005:
+            if prev_low <= max(ema20, vwap) * 1.006:
                 long_votes += 1
-                reasons.append("Pullback zone entry")
+                reasons.append("EMA20/VWAP pullback bounce")
 
-        # === BEARISH MULTI-INDICATOR + STRUCTURE CONFLUENCE ===
-        if bear_close and price < ema50 and 32 <= rsi <= 60:
+        # === BEARISH MULTI-INDICATOR + STRUCTURE CONFLUENCE (STRICT MACRO EMA200 + PULLBACK) ===
+        if bear_close and price < ema200 and ema50 < ema200 and price < ema50 and 36 <= rsi <= 58 and adx >= 18 and not_overextended and short_pullback:
             if st_dir < 0:
                 short_votes += 2
                 reasons.append("Supertrend Bear")
@@ -137,35 +141,31 @@ class SmartTAConfluenceStrategy(BaseStrategy):
             if rsi < prev_rsi and cci < 0:
                 short_votes += 1
                 reasons.append(f"RSI({rsi:.0f}) + CCI bear")
-            if price < ema200 and adx >= 18:
-                short_votes += 1
-                reasons.append(f"Macro EMA200 + ADX({adx:.0f})")
-            if vol_ratio >= 1.25:
+            if vol_ratio >= 1.20:
                 short_votes += 1
                 reasons.append(f"Vol {vol_ratio:.1f}x")
-            if safe_float(prev["high"], price) >= min(ema20, vwap) * 0.995:
+            if prev_high >= min(ema20, vwap) * 0.994:
                 short_votes += 1
-                reasons.append("Pullback rejection entry")
+                reasons.append("EMA20/VWAP pullback rejection")
 
         if long_votes >= self.min_consensus and long_votes > short_votes:
             direction = "long"
-            confidence = min(0.94, 0.50 + long_votes * 0.04)
+            confidence = min(0.84, 0.52 + (long_votes - self.min_consensus + 1) * 0.05)
             entry = price
-            # Structural tight SL: anchor just below recent 8-bar swing low, bounded by ATR & [min_sl, max_sl]
-            swing_sl_dist = (entry - safe_float(last["swing_low_8"], entry * 0.985)) / entry + 0.002
+            # Noise-proof structural SL: max of ATR*mult and 8-bar swing invalidation, clamped [1.4%, 3.2%]
+            swing_sl_dist = (entry - safe_float(last["swing_low_8"], entry * 0.98)) / entry + 0.0025
             atr_sl_dist = (atr * self.atr_sl_mult) / entry
-            sl_dist = max(self.min_sl_pct, min(self.max_sl_pct, min(swing_sl_dist, atr_sl_dist * 1.15) if swing_sl_dist > self.min_sl_pct else atr_sl_dist))
+            sl_dist = max(self.min_sl_pct, min(self.max_sl_pct, max(atr_sl_dist, min(swing_sl_dist, atr_sl_dist * 1.25))))
             stop = entry * (1.0 - sl_dist)
-            # Structural TP: at least 2.5R, or extended toward 24-bar high / resistance if close
             tp_dist = sl_dist * self.rr_target
             target = entry * (1.0 + tp_dist)
         elif short_votes >= self.min_consensus and short_votes > long_votes:
             direction = "short"
-            confidence = min(0.94, 0.50 + short_votes * 0.04)
+            confidence = min(0.84, 0.52 + (short_votes - self.min_consensus + 1) * 0.05)
             entry = price
-            swing_sl_dist = (safe_float(last["swing_high_8"], entry * 1.015) - entry) / entry + 0.002
+            swing_sl_dist = (safe_float(last["swing_high_8"], entry * 1.02) - entry) / entry + 0.0025
             atr_sl_dist = (atr * self.atr_sl_mult) / entry
-            sl_dist = max(self.min_sl_pct, min(self.max_sl_pct, min(swing_sl_dist, atr_sl_dist * 1.15) if swing_sl_dist > self.min_sl_pct else atr_sl_dist))
+            sl_dist = max(self.min_sl_pct, min(self.max_sl_pct, max(atr_sl_dist, min(swing_sl_dist, atr_sl_dist * 1.25))))
             stop = entry * (1.0 + sl_dist)
             tp_dist = sl_dist * self.rr_target
             target = entry * (1.0 - tp_dist)

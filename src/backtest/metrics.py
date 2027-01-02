@@ -25,14 +25,19 @@ def calculate_metrics(trades: pd.DataFrame, initial_capital: float = 10000.0) ->
 
     total_trades = len(trades)
     ret_col = "return_dec" if "return_dec" in trades.columns else "pnl"
-    wins = trades[trades[ret_col] > 0]
+    # Honest metrics: tiny breakeven locks (<= +0.25%) are NOT counted as full TP wins
+    be_thresh = 0.0025 if ret_col == "return_dec" else 2.5
+    real_wins = trades[trades[ret_col] > be_thresh]
+    breakevens = trades[(trades[ret_col] >= -0.001) & (trades[ret_col] <= be_thresh)]
+    pos_trades = trades[trades[ret_col] > 0]
     losses = trades[trades[ret_col] < 0]
 
-    win_rate = len(wins) / total_trades if total_trades > 0 else 0.0
-    avg_win = float(wins[ret_col].mean()) if len(wins) > 0 else 0.0
+    win_rate = len(real_wins) / total_trades if total_trades > 0 else 0.0
+    non_loss_rate = (len(real_wins) + len(breakevens)) / total_trades if total_trades > 0 else 0.0
+    avg_win = float(pos_trades[ret_col].mean()) if len(pos_trades) > 0 else 0.0
     avg_loss = float(losses[ret_col].mean()) if len(losses) > 0 else 0.0
 
-    gross_profit = float(wins[ret_col].sum()) if len(wins) > 0 else 0.0
+    gross_profit = float(pos_trades[ret_col].sum()) if len(pos_trades) > 0 else 0.0
     gross_loss = abs(float(losses[ret_col].sum())) if len(losses) > 0 else 0.0
     if gross_loss > 1e-12:
         profit_factor = min(gross_profit / gross_loss, 99.99)
@@ -41,7 +46,7 @@ def calculate_metrics(trades: pd.DataFrame, initial_capital: float = 10000.0) ->
     else:
         profit_factor = 0.0
 
-    expectancy = (win_rate * avg_win) + ((1.0 - win_rate) * avg_loss)
+    expectancy = float(trades[ret_col].mean()) if total_trades > 0 else 0.0
 
     equity = float(initial_capital)
     equity_curve = [equity]
@@ -73,6 +78,7 @@ def calculate_metrics(trades: pd.DataFrame, initial_capital: float = 10000.0) ->
     return {
         "total_trades": int(total_trades),
         "win_rate": round(float(win_rate), 4),
+        "non_loss_rate": round(float(non_loss_rate), 4),
         "avg_win": round(float(avg_win), 4),
         "avg_loss": round(float(avg_loss), 4),
         "profit_factor": round(float(profit_factor), 2),

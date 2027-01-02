@@ -83,8 +83,8 @@ strategies:
       bb_std: 2.0
       zscore_period: 20
       zscore_threshold: 1.5
-      atr_sl_mult: 1.5
-      rr_target: 2.2
+      atr_sl_mult: 1.85
+      rr_target: 1.65
     min_score: 0.55
 
   momentum:
@@ -96,8 +96,8 @@ strategies:
       macd_signal: 9
       roc_period: 10
       roc_threshold: 0.015
-      atr_sl_mult: 1.5
-      rr_target: 2.2
+      atr_sl_mult: 1.9
+      rr_target: 1.65
     min_score: 0.55
 
   breakout:
@@ -107,8 +107,8 @@ strategies:
       donchian_period: 20
       volume_multiplier: 1.4
       atr_period: 14
-      atr_multiplier: 1.5
-      rr_target: 2.3
+      atr_multiplier: 1.9
+      rr_target: 1.70
     min_score: 0.55
 
   volatility:
@@ -119,8 +119,8 @@ strategies:
       keltner_multiplier: 2.0
       atr_period: 14
       squeeze_threshold: 0.05
-      atr_sl_mult: 1.5
-      rr_target: 2.2
+      atr_sl_mult: 1.85
+      rr_target: 1.65
     min_score: 0.55
 
   trend_following:
@@ -133,8 +133,8 @@ strategies:
       adx_period: 14
       adx_threshold: 22
       atr_period: 14
-      atr_multiplier: 1.5
-      rr_target: 2.3
+      atr_multiplier: 1.95
+      rr_target: 1.70
     min_score: 0.55
 
   volume_breakout:
@@ -147,8 +147,8 @@ strategies:
       vwap_period: 20
       rsi_period: 14
       rsi_max_entry: 70
-      atr_sl_mult: 1.45
-      rr_target: 2.3
+      atr_sl_mult: 1.85
+      rr_target: 1.70
     min_score: 0.55
 
   mean_reversion_scalp:
@@ -161,8 +161,8 @@ strategies:
       rsi_extreme_low: 25
       rsi_extreme_high: 75
       holding_periods: 12
-      atr_sl_mult: 1.4
-      rr_target: 2.1
+      atr_sl_mult: 1.75
+      rr_target: 1.55
     min_score: 0.55
 
   high_lev_sniper:
@@ -177,10 +177,10 @@ strategies:
       ema_htf: 200                 # 1h macro trend gate on 15m candles
       rsi_period: 7
       vwap_period: 24
-      atr_sl_mult: 1.4
-      min_sl_pct: 0.007            # 0.7% tight SL
-      max_sl_pct: 0.018            # 1.8% max SL (safe & high R:R)
-      rr_target: 2.3
+      atr_sl_mult: 1.70
+      min_sl_pct: 0.009            # 0.9% noise-proof 15m SL
+      max_sl_pct: 0.020            # 2.0% max SL
+      rr_target: 1.65
     min_score: 0.55
 
   scalp_50x:
@@ -196,10 +196,10 @@ strategies:
       rsi_period: 7
       vwap_period: 48              # 4h rolling VWAP on 5m
       sweep_lookback: 12
-      atr_sl_mult: 1.35
-      min_sl_pct: 0.0050           # 0.50% tight 50x-native SL
+      atr_sl_mult: 1.55
+      min_sl_pct: 0.0060           # 0.60% noise-proof 50x SL
       max_sl_pct: 0.0095           # 0.95% max SL (always < ~1.50% 50x liq)
-      rr_target: 2.2
+      rr_target: 1.55              # Achievable 5m target (stops BE choking!)
     min_score: 0.55
 
   ultra_100x:
@@ -213,22 +213,22 @@ strategies:
       ema_htf: 200
       vwap_period: 48
       swing_lookback: 24
-      atr_sl_mult: 0.90
-      min_sl_pct: 0.0025           # 0.25% surgical 100x-native SL
+      atr_sl_mult: 1.00
+      min_sl_pct: 0.0028           # 0.28% surgical 100x-native SL
       max_sl_pct: 0.0038           # 0.38% max SL (always < ~0.50% 100x liq)
-      max_atr_pct: 0.0065          # Skip wild coins that wick out 0.38% SL
-      rr_target: 2.4
+      max_atr_pct: 0.0060          # Only calm, tight-spread pairs
+      rr_target: 1.75
     min_score: 0.55
 
   smart_ta_confluence:
     enabled: true
     weight: 1.2
     params:
-      min_consensus: 6             # Requires 6+ agreeing TA + Structure signals
-      atr_sl_mult: 1.35
-      min_sl_pct: 0.010            # 1.0% structural swing SL
-      max_sl_pct: 0.025            # 2.5% max SL cap
-      rr_target: 2.5               # 2.5:1 high-reward structural target
+      min_consensus: 7             # Strict 7+ agreeing TA + Structure signals + EMA200 pullback
+      atr_sl_mult: 1.85
+      min_sl_pct: 0.014            # 1.4% noise-proof structural SL
+      max_sl_pct: 0.032            # 3.2% max SL cap
+      rr_target: 1.70              # Achievable 1.7:1 structural target
     min_score: 0.58
 
 # === Backtest ===
@@ -236,7 +236,7 @@ backtest:
   max_symbols: 40                 # Walk-forward top N liquid symbols per run
   fee_round_trip_pct: 0.0008      # 0.08% taker fee + slippage estimate
   trade_notional_usd: 1000.0      # Normalized per-trade notional USD
-  breakeven_at_r: 0.9             # Move SL to breakeven (+0.15%) after reaching +0.9R
+  breakeven_at_r: 1.05            # Give winning trades room past 1R before locking BE (+0.15%)
   breakeven_lock_pct: 0.0015
   simulate_leverages: [5, 10, 20, 50, 100]
 
@@ -256,11 +256,12 @@ backtest:
 
 # === Screening ===
 screening:
-  top_n: 65
-  min_confidence: 0.5
-  min_risk_reward: 1.3
+  top_n: 50
+  min_confidence: 0.58
+  min_risk_reward: 1.4
   max_spread_pct: 5.0
-  positive_backtest_only: false    # Can also toggle live in dashboard
+  positive_backtest_only: true     # Block signals on coin+strategy combos with negative backtest expectancy!
+  enforce_btc_regime_gate: true    # Block counter-trend altcoin longs when BTC 1d/24h is bearish!
 
   default_stop_loss_pct: 0.05
   default_take_profit_pct: 0.10
@@ -290,9 +291,12 @@ futures:
 # === Live Signal History & Paper Portfolio ($10 Micro Compounding) ===
 history:
   enabled: true
+  schema_version: 2                # Clean v2 reset after BTC regime gate + concurrent slot cap
   local_path: "data/history/history.json"
   remote_url: "https://kurniawanjonathan77-cmyk.github.io/strategy-screener/history.json"
   max_records: 500
+  max_concurrent_open: 4           # Real $10 micro-account cap: max 4 open positions at once (no 54-trade wipeout!)
+  max_same_direction: 2            # Max 2 correlated trades in the same direction (Long/Short)
   paper_start_balance_usd: 10.0
   paper_margin_fraction: 0.20      # 20% of equity per trade ($2 initial margin on $10)
 

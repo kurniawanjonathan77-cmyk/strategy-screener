@@ -194,6 +194,7 @@ class LiveHistoryTracker:
         self.config = config
         hist_cfg = config.get("history", {})
         self.enabled = bool(hist_cfg.get("enabled", True))
+        self.schema_version = int(hist_cfg.get("schema_version", 2))
         self.local_path = Path(hist_cfg.get("local_path", "data/history/history.json"))
         self.remote_url = str(
             hist_cfg.get(
@@ -202,22 +203,27 @@ class LiveHistoryTracker:
             )
         )
         self.max_records = int(hist_cfg.get("max_records", 500))
+        self.max_concurrent_open = int(hist_cfg.get("max_concurrent_open", 4))
+        self.max_same_direction = int(hist_cfg.get("max_same_direction", 2))
         self.start_balance = float(hist_cfg.get("paper_start_balance_usd", 10.0))
         self.margin_fraction = float(hist_cfg.get("paper_margin_fraction", 0.20))
 
         bt_cfg = config.get("backtest", {})
-        self.breakeven_at_r = float(bt_cfg.get("breakeven_at_r", 0.9))
+        self.breakeven_at_r = float(bt_cfg.get("breakeven_at_r", 1.05))
         self.breakeven_lock_pct = float(bt_cfg.get("breakeven_lock_pct", 0.0015))
 
     async def load_existing(self) -> List[Dict]:
-        """Merge local Actions cache history and live GitHub Pages history (newest state wins)."""
+        """Merge local Actions cache history and live GitHub Pages history (only matching schema_version)."""
         local_recs: List[Dict] = []
         remote_recs: List[Dict] = []
 
         if self.local_path.exists():
             try:
                 raw = json.loads(self.local_path.read_text(encoding="utf-8"))
-                local_recs = raw.get("records", []) if isinstance(raw, dict) else []
+                if isinstance(raw, dict) and int(raw.get("schema_version", 1)) >= self.schema_version:
+                    local_recs = raw.get("records", [])
+                else:
+                    logger.info(f"Ignoring legacy v1 local history cache (upgrading to schema v{self.schema_version})")
             except Exception as e:
                 logger.warning(f"Could not read local history cache: {e}")
 
@@ -228,7 +234,10 @@ class LiveHistoryTracker:
                     async with session.get(self.remote_url) as resp:
                         if resp.status == 200:
                             raw = await resp.json(content_type=None)
-                            remote_recs = raw.get("records", []) if isinstance(raw, dict) else []
+                            if isinstance(raw, dict) and int(raw.get("schema_version", 1)) >= self.schema_version:
+                                remote_recs = raw.get("records", [])
+                            else:
+                                logger.info(f"Ignoring legacy v1 remote history (upgrading to schema v{self.schema_version})")
             except Exception as e:
                 logger.info(f"Remote history.json unavailable (first run or network): {e}")
 
@@ -472,32 +481,49 @@ class LiveHistoryTracker:
         now: Optional[datetime] = None,
     ) -> Tuple[List[Dict], int]:
         """
-        Record best new signal per (symbol, leverage_class) with zero duplicate spam
-        while a previous trade on that (symbol, leverage_class) is still OPEN or PENDING_LIMIT.
+        Record ONLY top high-conviction signals respecting real $10 micro-account risk caps:
+        - Max `max_concurrent_open` (default 4) active OPEN/PENDING trades simultaneously
+          (prevents 50+ correlated altcoin positions wiping out a $10 account on one BTC candle!).
+        - Max `max_same_direction` (default 2) active trades in the same direction (Long/Short).
+        - Max 1 active trade per symbol at any time.
         """
         now_dt = now or datetime.now(timezone.utc)
         now_iso = now_dt.isoformat()
 
-        active_keys = {
-            (r.get("symbol"), r.get("leverage_class"))
-            for r in records
-            if r.get("status") in ACTIVE_STATUSES
+        active_recs = [r for r in records if r.get("status") in ACTIVE_STATUSES]
+        active_symbols = {r.get("symbol") for r in active_recs}
+        dir_counts = {
+            "long": sum(1 for r in active_recs if r.get("direction") == "long"),
+            "short": sum(1 for r in active_recs if r.get("direction") == "short"),
         }
+        total_active = len(active_recs)
 
-        # Pick top-ranked crypto signal per (symbol, leverage_class) from current scan
-        best_per_bucket: Dict[Tuple[str, str], Signal] = {}
-        for sig in signals:
-            if sig.strategy == "polymarket_arb":
-                continue
-            cls = sig.metadata.get("leverage_class") or sig.metadata.get("futures", {}).get("leverage_class", "swing_5x_15x")
-            bucket = (sig.symbol, cls)
-            if bucket in active_keys:
-                continue
-            if bucket not in best_per_bucket or sig.confidence > best_per_bucket[bucket].confidence:
-                best_per_bucket[bucket] = sig
+        if total_active >= self.max_concurrent_open:
+            return records, 0
+
+        # Candidate crypto signals sorted by highest confidence (preferring positive backtest & confluence)
+        candidates = [s for s in signals if s.strategy != "polymarket_arb" and s.confidence >= 0.60]
+        candidates.sort(
+            key=lambda s: (
+                bool(s.metadata.get("positive_backtest", False)),
+                int(s.metadata.get("confluence", {}).get("count", 1)) >= 2,
+                float(s.confidence),
+            ),
+            reverse=True,
+        )
 
         added = 0
-        for (symbol, cls), sig in best_per_bucket.items():
+        for sig in candidates:
+            if total_active >= self.max_concurrent_open:
+                break
+            symbol = sig.symbol
+            direction = sig.direction
+            if symbol in active_symbols:
+                continue
+            if dir_counts.get(direction, 0) >= self.max_same_direction:
+                continue
+
+            cls = sig.metadata.get("leverage_class") or sig.metadata.get("futures", {}).get("leverage_class", "swing_5x_15x")
             meta = sig.metadata or {}
             fut = meta.get("futures", {})
             entry = float(sig.entry_price)
@@ -512,13 +538,13 @@ class LiveHistoryTracker:
             mmr = float(fut.get("margin", {}).get("maintenance_pct", 0.5)) / 100.0
             liq = (
                 max(0.0, entry * (1.0 - 1.0 / max(1, lev) + mmr))
-                if sig.direction == "long"
+                if direction == "long"
                 else entry * (1.0 + 1.0 / max(1, lev) - mmr)
             )
             fee_rt_pct = float(fut.get("fee_round_trip_pct", 0.06 if entry_type == "limit" else 0.09))
 
             risk = abs(entry - sl)
-            if sig.direction == "long":
+            if direction == "long":
                 be_trigger = entry + risk * self.breakeven_at_r
                 be_lock = entry * (1.0 + self.breakeven_lock_pct)
             else:
@@ -538,7 +564,7 @@ class LiveHistoryTracker:
                     "closed_at": None,
                     "symbol": symbol,
                     "strategy": sig.strategy,
-                    "direction": sig.direction,
+                    "direction": direction,
                     "timeframe": tf,
                     "leverage_class": cls,
                     "entry_type": entry_type,
@@ -563,6 +589,9 @@ class LiveHistoryTracker:
                     "max_adverse_pct": 0.0,
                 },
             )
+            active_symbols.add(symbol)
+            dir_counts[direction] = dir_counts.get(direction, 0) + 1
+            total_active += 1
             added += 1
 
         # Trim oldest records beyond max_records (always keeping active trades)
@@ -584,6 +613,7 @@ class LiveHistoryTracker:
         )
         payload = sanitize_for_json(
             {
+                "schema_version": self.schema_version,
                 "updated_at": datetime.now(timezone.utc).isoformat(),
                 "summary": paper,
                 "records": records,

@@ -943,14 +943,14 @@ def generate_html(payload: Dict) -> str:
   <section class="view" id="view-history">
     <div class="page-sheet">
       <h1 class="sheet-title">Live signal history</h1>
-      <p class="sheet-sub">Forward-test journal graded automatically against real Binance candles with 0.9R breakeven lock. Paper equity starts at $10 using 20% compounding margin ($2 initial) at each setup's native leverage.</p>
+      <p class="sheet-sub">Forward-test journal graded automatically against real Binance candles with 1.05R breakeven lock. Paper equity starts at $10 (20% compounding margin, max 4 concurrent positions, max 2 per direction) with BTC regime &amp; positive-backtest edge filters.</p>
 
       <div class="stat-strip tnum" id="histSummaryStrip"></div>
 
       <div class="chart-wrap" style="margin-bottom:24px">
         <div class="sec-head"><span>$10 micro paper equity curve</span><span id="eqCurveMeta">20% compounding margin per trade</span></div>
         <div class="chart-box" id="eqChartBox"><canvas id="equityChart"></canvas></div>
-        <div class="eq-empty" id="eqEmptyNote" style="display:none">Live tracking is active. Signals logged in this scan are being monitored and the equity curve will plot as soon as trades close at TP, 0.9R BE, or SL.</div>
+        <div class="eq-empty" id="eqEmptyNote" style="display:none">Live tracking is active. Signals logged in this scan are being monitored and the equity curve will plot as soon as trades close at TP, 1.05R BE, or SL.</div>
       </div>
 
       <div class="hist-controls">
@@ -1404,7 +1404,7 @@ def generate_html(payload: Dict) -> str:
 
       const entry = Number(s.entry_price || 0);
       const sl = Number(s.stop_loss || 0);
-      const bePrice = isLong ? entry + Math.abs(entry - sl) * 0.9 : entry - Math.abs(entry - sl) * 0.9;
+      const bePrice = isLong ? entry + Math.abs(entry - sl) * 1.05 : entry - Math.abs(entry - sl) * 1.05;
       const tvUrl = `https://www.tradingview.com/chart/?symbol=BINANCE:${{encodeURIComponent(s.symbol)}}&interval=${{tf === "5m" ? "5" : tf === "15m" ? "15" : "60"}}`;
 
       const targetTab = sim.lev >= 75 ? "ultra_100x" : sim.lev >= 40 ? "scalp_50x" : "sniper_20x_35x";
@@ -1506,7 +1506,7 @@ def generate_html(payload: Dict) -> str:
           <div class="ledger tnum">
             <div class="ledger-row"><span class="k">${{isLimit ? "Limit entry" : "Entry price"}}</span><span class="v">${{fmtPrice(entry)}}</span></div>
             <div class="ledger-row"><span class="k">Stop loss</span><span class="v neg">${{fmtPrice(sl)}} (-${{sim.slDistPct.toFixed(2)}}%)</span></div>
-            <div class="ledger-row"><span class="k">Breakeven trigger (0.9R)</span><span class="v warn">${{fmtPrice(bePrice)}}</span></div>
+            <div class="ledger-row"><span class="k">Breakeven trigger (1.05R)</span><span class="v warn">${{fmtPrice(bePrice)}}</span></div>
             <div class="ledger-row"><span class="k">Take profit</span><span class="v pos">${{fmtPrice(s.take_profit)}} (+${{sim.tpDistPct.toFixed(2)}}%)</span></div>
           </div>
         </div>
