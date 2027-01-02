@@ -167,6 +167,14 @@ def generate_dashboard(
 
     html_doc = generate_html(payload)
     (output_path / "index.html").write_text(html_doc, encoding="utf-8")
+
+    # Publish editorial architecture diagram alongside dashboard if present
+    arch_src = Path("diagrams/strategy-screener-architecture.html")
+    if arch_src.exists():
+        (output_path / "architecture.html").write_text(
+            arch_src.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+
     print(f"Dashboard generated in {output_path}")
 
 
@@ -976,6 +984,7 @@ def generate_html(payload: Dict) -> str:
         <a href="history.json" target="_blank" rel="noopener">history.json</a>
         <a href="performance.json" target="_blank" rel="noopener">performance.json</a>
         <a href="summary.json" target="_blank" rel="noopener">summary.json</a>
+        <a href="architecture.html" target="_blank" rel="noopener">Architecture diagram</a>
         <a href="{repo_url}" target="_blank" rel="noopener">Repository</a>
       </div>
     </div>
@@ -1037,6 +1046,7 @@ def generate_html(payload: Dict) -> str:
       <div class="sheet-foot">
         <a href="history.json" target="_blank" rel="noopener">history.json</a>
         <a href="signals.json" target="_blank" rel="noopener">signals.json</a>
+        <a href="architecture.html" target="_blank" rel="noopener">Architecture diagram</a>
         <a href="{repo_url}" target="_blank" rel="noopener">Repository</a>
       </div>
     </div>
