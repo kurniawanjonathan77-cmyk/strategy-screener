@@ -666,7 +666,19 @@ def generate_html(payload: Dict) -> str:
       .sizing-bar.mobile-open {{ display: flex; }}
       .sz-group {{ width: 100%; flex-wrap: wrap; justify-content: space-between; gap: 8px; }}
       .seg-inline {{ flex: 1; min-width: 0; }}
-      .seg-inline button {{ flex: 1; height: 34px; padding: 0 6px; font-size: 0.82rem; }}
+      .seg-inline button {{ flex: 1; height: 34px; padding: 0 6px; font-size: 0.82rem; white-space: nowrap; }}
+      .hist-controls {{ flex-direction: column; align-items: stretch; gap: 8px; }}
+      #histStatusSeg {{
+        flex: none; width: 100%;
+        overflow-x: auto; -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+      }}
+      #histStatusSeg::-webkit-scrollbar {{ display: none; }}
+      #histStatusSeg button {{
+        flex: 0 0 auto; height: 36px; padding: 0 13px;
+        font-size: 0.84rem; white-space: nowrap;
+      }}
+      #histClassFilter {{ width: 100%; flex: none; height: 36px; font-size: 14px; }}
       .num-input {{ width: 76px; height: 34px; font-size: 16px; }}
       .lev-range {{ flex: 1; width: auto; height: 28px; }}
 
